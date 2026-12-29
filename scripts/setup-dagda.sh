@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PYTHON=$(command -v python3 || command -v python)
+command -v curl >/dev/null || { echo "Missing dependency: curl" >&2; exit 1; }
+command -v tar >/dev/null || { echo "Missing dependency: tar" >&2; exit 1; }
+
+pin=()
+while IFS= read -r line; do
+  pin+=("$line")
+done < <("$PYTHON" - <<'PY' | tr -d '\r'
+import json, sys
+data = json.load(open('visidrive.lock'))
+d = data['dagda']
+sys.stdout.buffer.write(f"{d['version']}\n{d['url']}\n{d['sha256']}\n".encode('utf-8'))
+PY
+)
+
+destination=".tools/dagda-${pin[0]}"
+if [[ ! -f "$destination/dagda/core.odin" ]]; then
+  mkdir -p .tools
+  stage=$(mktemp -d ".tools/dagda-install.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  archive="$stage/dagda.tar.gz"
+  curl --fail --location --retry 3 --connect-timeout 15 "${pin[1]}" --output "$archive"
+  "$PYTHON" - "$archive" "${pin[2]}" <<'PY'
+import hashlib, sys
+archive_path, expected = sys.argv[1], sys.argv[2].strip()
+h = hashlib.sha256()
+with open(archive_path, 'rb') as f:
+    for chunk in iter(lambda: f.read(1024 * 1024), b''):
+        h.update(chunk)
+actual = h.hexdigest()
+if expected and actual != expected:
+    print(f"Dagda checksum mismatch (expected {expected}, got {actual})", file=sys.stderr)
+    sys.exit(1)
+PY
+  mkdir "$stage/unpacked"
+  tar -xzf "$archive" --strip-components=1 -C "$stage/unpacked"
+  mv -- "$stage/unpacked" "$destination"
+fi
+echo "Dagda ${pin[0]} ready at $PWD/$destination"

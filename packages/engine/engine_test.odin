@@ -1,0 +1,188 @@
+package engine
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:testing"
+
+@(test)
+test_ignored_names_and_paths :: proc(t: ^testing.T) {
+	testing.expect(t, is_ignored_name(".DS_Store"))
+	testing.expect(t, is_ignored_name("Thumbs.db"))
+	testing.expect(t, is_ignored_name("thumbs.db"))
+	testing.expect(t, is_ignored_name("desktop.ini"))
+	testing.expect(t, is_ignored_name("~$Budget.xlsx"))
+	testing.expect(t, is_ignored_name("draft.tmp"))
+	testing.expect(t, is_ignored_name(".visidrive-tmp-abcd"))
+	testing.expect(t, !is_ignored_name("report.pdf"))
+	testing.expect(t, !is_ignored_name(".env"))
+
+	testing.expect(t, is_ignored_path("Docs/.DS_Store"))
+	testing.expect(t, is_ignored_path("Work/~$plan.docx"))
+	testing.expect(t, !is_ignored_path("Docs/report.pdf"))
+}
+
+@(test)
+test_conflict_copy_naming :: proc(t: ^testing.T) {
+	c1 := conflict_copy_name("Report.pdf", "Robert's ThinkPad", "2026-12-29", 0, context.temp_allocator)
+	testing.expect_value(t, c1, "Report (Robert's ThinkPad conflicted copy 2026-12-29).pdf")
+
+	c2 := conflict_copy_name("Work/Q4/Notes.md", "MacBook", "2026-12-29", 1, context.temp_allocator)
+	testing.expect_value(t, c2, "Work/Q4/Notes (MacBook conflicted copy 2026-12-29 2).md")
+
+	c3 := conflict_copy_name("README", "ThinkPad", "2026-12-29", 0, context.temp_allocator)
+	testing.expect_value(t, c3, "README (ThinkPad conflicted copy 2026-12-29)")
+}
+
+@(test)
+test_cross_platform_warnings :: proc(t: ^testing.T) {
+	_, w1 := has_cross_platform_warning("Docs/CON.txt")
+	testing.expect(t, w1)
+	_, w2 := has_cross_platform_warning("Docs/bad:name.txt")
+	testing.expect(t, w2)
+	_, w3 := has_cross_platform_warning("Docs/trailing.")
+	testing.expect(t, w3)
+	_, w4 := has_cross_platform_warning("Docs/Normal Report 2026.pdf")
+	testing.expect(t, !w4)
+}
+
+@(test)
+test_reconcile_detects_local_rename_and_two_sided_conflict :: proc(t: ^testing.T) {
+	sum_v1 := sha256_bytes(transmute([]byte)string("hello v1"), context.temp_allocator)
+	sum_v2 := sha256_bytes(transmute([]byte)string("hello v2 remote"), context.temp_allocator)
+	sum_v3 := sha256_bytes(transmute([]byte)string("hello v3 local"), context.temp_allocator)
+
+	cfg := Engine_Config{
+		device_name           = "ThinkPad",
+		today_date            = "2026-12-29",
+		bulk_delete_threshold = 500,
+	}
+
+	// 1. Local rename detected via inode match (no delete+upload!).
+	agreed := []Agreed_Entry{
+		{node_id = "n1", parent_id = "root", path = "old.txt", name = "old.txt", version_id = "v1", sha256 = sum_v1, size = 8, local_inode = 999},
+	}
+	remote := []Remote_Entry{
+		{node_id = "n1", parent_id = "root", path = "old.txt", name = "old.txt", version_id = "v1", sha256 = sum_v1, size = 8},
+	}
+	local := []Local_Entry{
+		{path = "renamed.txt", name = "renamed.txt", size = 8, inode = 999, sha256 = sum_v1, stable = true},
+	}
+	plan := plan_reconcile(local, remote, agreed, cfg)
+	defer destroy_plan(&plan)
+	testing.expect_value(t, len(plan.actions), 1)
+	testing.expect_value(t, plan.actions[0].kind, Action_Kind.Remote_Move)
+	testing.expect_value(t, plan.actions[0].node_id, "n1")
+	testing.expect_value(t, plan.actions[0].new_name, "renamed.txt")
+
+	// 2. Two-sided edit produces Resolve_Conflict with proper conflicted copy name.
+	remote_edited := []Remote_Entry{
+		{node_id = "n1", parent_id = "root", path = "old.txt", name = "old.txt", version_id = "v2", sha256 = sum_v2, size = 15},
+	}
+	local_edited := []Local_Entry{
+		{path = "old.txt", name = "old.txt", size = 14, inode = 999, sha256 = sum_v3, stable = true},
+	}
+	plan2 := plan_reconcile(local_edited, remote_edited, agreed, cfg)
+	defer destroy_plan(&plan2)
+	testing.expect_value(t, len(plan2.actions), 1)
+	testing.expect_value(t, plan2.actions[0].kind, Action_Kind.Resolve_Conflict)
+	testing.expect_value(t, plan2.actions[0].conflict_path, "old (ThinkPad conflicted copy 2026-12-29).txt")
+
+	// 3. Server delete never deletes locally modified file -> Upload_New instead!
+	plan3 := plan_reconcile(local_edited, nil, agreed, cfg)
+	defer destroy_plan(&plan3)
+	testing.expect_value(t, len(plan3.actions), 1)
+	testing.expect_value(t, plan3.actions[0].kind, Action_Kind.Upload_New)
+	testing.expect_value(t, plan3.actions[0].path, "old.txt")
+
+	// 4. Local delete never discards newer remote edit -> Download_File instead!
+	plan4 := plan_reconcile(nil, remote_edited, agreed, cfg)
+	defer destroy_plan(&plan4)
+	testing.expect_value(t, len(plan4.actions), 1)
+	testing.expect_value(t, plan4.actions[0].kind, Action_Kind.Download_File)
+	testing.expect_value(t, plan4.actions[0].path, "old.txt")
+
+	// 5. Unstable file (still being written) is skipped.
+	local_unstable := []Local_Entry{
+		{path = "old.txt", name = "old.txt", size = 14, inode = 999, sha256 = sum_v3, stable = false},
+	}
+	plan5 := plan_reconcile(local_unstable, remote, agreed, cfg)
+	defer destroy_plan(&plan5)
+	testing.expect_value(t, len(plan5.actions), 0)
+}
+
+@(test)
+test_bulk_delete_guard_pauses_top_level_folder_and_large_deletes :: proc(t: ^testing.T) {
+	cfg := Engine_Config{
+		device_name           = "ThinkPad",
+		today_date            = "2026-12-29",
+		bulk_delete_threshold = 3,
+		allow_bulk_delete     = false,
+	}
+
+	// Top-level folder deleted locally -> paused!
+	agreed_dir := []Agreed_Entry{
+		{node_id = "d1", parent_id = "root", path = "Projects", name = "Projects", is_folder = true},
+	}
+	remote_dir := []Remote_Entry{
+		{node_id = "d1", parent_id = "root", path = "Projects", name = "Projects", is_folder = true},
+	}
+	plan := plan_reconcile(nil, remote_dir, agreed_dir, cfg)
+	defer destroy_plan(&plan)
+	testing.expect(t, plan.bulk_delete_paused)
+	testing.expect_value(t, len(plan.actions), 0)
+
+	// Once user approves allow_bulk_delete = true, Remote_Trash proceeds.
+	cfg_ok := cfg
+	cfg_ok.allow_bulk_delete = true
+	plan_ok := plan_reconcile(nil, remote_dir, agreed_dir, cfg_ok)
+	defer destroy_plan(&plan_ok)
+	testing.expect(t, !plan_ok.bulk_delete_paused)
+	testing.expect_value(t, len(plan_ok.actions), 1)
+	testing.expect_value(t, plan_ok.actions[0].kind, Action_Kind.Remote_Trash)
+
+	// Deleting > threshold (4 > 3) files pauses!
+	sum := sha256_bytes(transmute([]byte)string("x"), context.temp_allocator)
+	agreed_many := make([dynamic]Agreed_Entry, 0, 4, context.temp_allocator)
+	remote_many := make([dynamic]Remote_Entry, 0, 4, context.temp_allocator)
+	for i := 0; i < 4; i += 1 {
+		id := fmt.tprintf("n%d", i)
+		p := fmt.tprintf("f%d.txt", i)
+		append(&agreed_many, Agreed_Entry{node_id = id, parent_id = "root", path = p, name = p, version_id = "v1", sha256 = sum, size = 1})
+		append(&remote_many, Remote_Entry{node_id = id, parent_id = "root", path = p, name = p, version_id = "v1", sha256 = sum, size = 1})
+	}
+	plan_many := plan_reconcile(nil, remote_many[:], agreed_many[:], cfg)
+	defer destroy_plan(&plan_many)
+	testing.expect(t, plan_many.bulk_delete_paused)
+	testing.expect_value(t, plan_many.pending_delete_count, 4)
+	testing.expect_value(t, len(plan_many.actions), 0)
+}
+
+@(test)
+test_state_db_three_trees_and_atomic_write :: proc(t: ^testing.T) {
+	tmp_dir, terr := os.make_directory_temp("", "visidrive-engine-test-*", context.temp_allocator)
+	testing.expect_value(t, terr, nil)
+	defer os.remove_all(tmp_dir)
+
+	db_path := os_join(tmp_dir, "state.db", context.temp_allocator)
+	s, serr := open_state_db(db_path)
+	testing.expect_value(t, serr, "")
+	defer close_state_db(&s)
+
+	testing.expect_value(t, set_cursor(&s, 42), "")
+	c, ok := get_cursor(&s)
+	testing.expect(t, ok)
+	testing.expect_value(t, c, i64(42))
+
+	sync_dir := os_join(tmp_dir, "VisiDrive", context.temp_allocator)
+	testing.expect_value(t, write_file_atomic(sync_dir, "Docs/hello.txt", transmute([]byte)string("atomic content")), "")
+
+	entries, scerr := scan_local_disk(sync_dir, nil, 0, context.temp_allocator)
+	testing.expect_value(t, scerr, "")
+	testing.expect_value(t, len(entries), 2) // "Docs" and "Docs/hello.txt"
+
+	testing.expect_value(t, replace_local_tree(&s, entries[:]), "")
+	loaded, lerr := load_local_tree(&s, context.temp_allocator)
+	testing.expect_value(t, lerr, "")
+	testing.expect_value(t, len(loaded), 2)
+}
