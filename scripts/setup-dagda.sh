@@ -40,4 +40,19 @@ PY
   tar -xzf "$archive" --strip-components=1 -C "$stage/unpacked"
   mv -- "$stage/unpacked" "$destination"
 fi
+
+# Build Dagda's native helper static libraries on Unix hosts when missing.
+if [[ "$(uname -s)" == "Linux" || "$(uname -s)" == "Darwin" ]]; then
+  odin_ver=$("$PYTHON" -c 'import json; print(json.load(open("visidrive.lock"))["odin"]["version"])')
+  kb_dir=".tools/odin-${odin_ver}/vendor/kb_text_shape"
+  if [[ -d "$kb_dir/src" && ! -f "$kb_dir/lib/kb_text_shape.a" ]]; then
+    (cd "$kb_dir/src" && bash build_unix.sh)
+  fi
+  os_dir="linux"
+  [[ "$(uname -s)" == "Darwin" ]] && os_dir="macos"
+  if [[ ! -f "$destination/.tools/imgdec/$os_dir/libdagda_imgdec.a" ]]; then
+    (cd "$destination" && bash dagda/sdlhost/imgdec/build_unix.sh)
+  fi
+fi
+
 echo "Dagda ${pin[0]} ready at $PWD/$destination"
