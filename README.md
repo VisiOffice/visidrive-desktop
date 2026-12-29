@@ -39,7 +39,7 @@ This runs all unit tests (`sqlite`, `engine` + 25-seed deterministic simulation,
 ./scripts/install-linux.sh
 ```
 
-This builds optimized release binaries (`-o:speed`), installs them into `~/.local/bin/`, registers the desktop launcher (`~/.local/share/applications/app.visioffice.visidrive.desktop`) and icon, and installs both user systemd units:
+This builds optimized release binaries (`-o:speed`), installs them into `~/.local/bin/`, registers the desktop launcher (`~/.local/share/applications/visidrive.desktop`) and icon, and installs both user systemd units:
 
 - Desktop tray + sync daemon (graphical session):
   ```bash

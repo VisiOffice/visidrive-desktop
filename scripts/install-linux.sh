@@ -17,10 +17,23 @@ mkdir -p "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}" "${UNIT_DIR}"
 install -m 0755 build/visidrive "${BIN_DIR}/visidrive"
 install -m 0755 build/visidrive-desktop "${BIN_DIR}/visidrive-desktop"
 install -m 0644 packaging/linux/visidrive.png "${ICON_DIR}/visidrive.png"
-install -m 0644 packaging/linux/visidrive.desktop "${APP_DIR}/app.visioffice.visidrive.desktop"
+
+# Remove legacy dotted desktop filename if present from earlier installs.
+rm -f "${APP_DIR}/app.visioffice.visidrive.desktop"
+
+# Write launcher entry with absolute Exec/TryExec so graphical launchers find it
+# regardless of whether ~/.local/bin is in the session's initial PATH.
+sed \
+  -e "s|^Exec=.*|Exec=${BIN_DIR}/visidrive-desktop\nTryExec=${BIN_DIR}/visidrive-desktop|" \
+  packaging/linux/visidrive.desktop > "${APP_DIR}/visidrive.desktop"
+chmod 0755 "${APP_DIR}/visidrive.desktop"
+
 install -m 0644 packaging/linux/visidrive-daemon.service "${UNIT_DIR}/visidrive-daemon.service"
 install -m 0644 packaging/linux/visidrive-desktop.service "${UNIT_DIR}/visidrive-desktop.service"
 
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache "${HOME}/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${APP_DIR}" || true
 fi
