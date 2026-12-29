@@ -1,0 +1,16 @@
+[Unit]
+Description=VisiDrive Desktop (tray & sync daemon)
+Documentation=https://drive.visioffice.app
+PartOf=graphical-session.target
+After=graphical-session.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/visidrive-desktop --minimized
+Restart=on-failure
+RestartSec=5
+Environment=HOME=%h
+
+[Install]
+WantedBy=graphical-session.target

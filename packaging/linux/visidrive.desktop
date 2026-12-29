@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=VisiDrive
+GenericName=Cloud Drive Sync
+Comment=Keep ~/VisiDrive synced with VisiOffice Drive
+Exec=visidrive-desktop
+Icon=visidrive
+Terminal=false
+Categories=Utility;Network;FileTools;
+Keywords=drive;sync;cloud;files;visioffice;
+StartupNotify=true
+StartupWMClass=VisiDrive
+X-GNOME-Autostart-enabled=true

@@ -5,8 +5,9 @@ import "core:os"
 import "core:strings"
 import "visidrive:api"
 import "visidrive:engine"
+import rt "visidrive:runtime"
 
-VERSION :: "0.1.0-dev"
+VERSION :: "0.2.0-dev"
 
 print_usage :: proc() {
 	fmt.println("VisiDrive Desktop CLI (" + VERSION + ")")
@@ -25,8 +26,8 @@ print_usage :: proc() {
 }
 
 cmd_login :: proc(args: []string) -> int {
-	dev_name := default_device_name()
-	sync_dir := default_sync_dir()
+	dev_name := rt.default_device_name()
+	sync_dir := rt.default_sync_dir()
 	api_origin := api.DEFAULT_API_ORIGIN
 	drive_origin := api.DEFAULT_DRIVE_ORIGIN
 
@@ -55,20 +56,13 @@ cmd_login :: proc(args: []string) -> int {
 		}
 	}
 
-	platform := "linux"
-	when ODIN_OS == .Darwin {
-		platform = "macos"
-	} else when ODIN_OS == .Windows {
-		platform = "windows"
-	}
-
-	tok, err := api.login_via_browser(drive_origin, api_origin, dev_name, platform, api.open_system_browser)
+	tok, err := api.login_via_browser(drive_origin, api_origin, dev_name, rt.current_platform(), api.open_system_browser)
 	if err != "" {
 		fmt.eprintf("Sign-in failed: %s\n", err)
 		return 1
 	}
 
-	creds := Credentials{
+	creds := rt.Credentials{
 		device_id    = tok.device_id,
 		token        = tok.token,
 		device_name  = tok.name if len(tok.name) > 0 else dev_name,
@@ -76,7 +70,7 @@ cmd_login :: proc(args: []string) -> int {
 		drive_origin = drive_origin,
 		sync_dir     = sync_dir,
 	}
-	if serr := save_credentials(creds); serr != "" {
+	if serr := rt.save_credentials(creds); serr != "" {
 		fmt.eprintf("Failed to save credentials: %s\n", serr)
 		return 1
 	}
@@ -85,29 +79,29 @@ cmd_login :: proc(args: []string) -> int {
 	}
 	fmt.printf("Signed in as device %q (%s)\n", creds.device_name, creds.device_id)
 	fmt.printf("Sync folder: %s\n", creds.sync_dir)
-	fmt.println("Run `visidrive sync` or `visidrive daemon` to start syncing.")
+	fmt.println("Run `visidrive sync`, `visidrive daemon`, or `visidrive-desktop` to start syncing.")
 	return 0
 }
 
 cmd_logout :: proc() -> int {
-	creds, ok := load_credentials(context.temp_allocator)
+	creds, ok := rt.load_credentials(context.temp_allocator)
 	if !ok {
 		fmt.println("Not signed in.")
 		return 0
 	}
-	client := client_from_creds(creds)
+	client := rt.client_from_creds(creds)
 	if len(creds.device_id) > 0 {
 		if err := api.revoke_device(&client, creds.device_id); err != "" {
 			fmt.eprintf("Warning: could not revoke device on server: %s\n", err)
 		}
 	}
-	delete_credentials()
+	rt.delete_credentials()
 	fmt.println("Signed out and removed local device token.")
 	return 0
 }
 
 cmd_status :: proc() -> int {
-	creds, ok := load_credentials(context.temp_allocator)
+	creds, ok := rt.load_credentials(context.temp_allocator)
 	if !ok {
 		fmt.println("Status: Signed out (run `visidrive login`)")
 		return 0
@@ -116,17 +110,15 @@ cmd_status :: proc() -> int {
 	fmt.printf("Sync folder: %s\n", creds.sync_dir)
 	fmt.printf("Server:      %s\n", creds.api_origin)
 
-	client := client_from_creds(creds)
+	client := rt.client_from_creds(creds)
 	if st, err := api.fetch_status(&client, context.temp_allocator); err == "" {
-		used_mb := f64(st.used) / (1024.0 * 1024.0)
-		quota_gb := f64(st.quota) / (1024.0 * 1024.0 * 1024.0)
-		fmt.printf("Storage:     %.1f MB / %.1f GB\n", used_mb, quota_gb)
+		fmt.printf("Storage:     %s / %s\n", rt.format_bytes(st.used), rt.format_bytes(st.quota))
 	} else {
 		fmt.printf("Server:      unreachable (%s)\n", err)
 	}
 
-	if os.exists(state_db_path()) {
-		s, serr := engine.open_state_db(state_db_path())
+	if os.exists(rt.state_db_path()) {
+		s, serr := engine.open_state_db(rt.state_db_path())
 		if serr == "" {
 			defer engine.close_state_db(&s)
 			cur, has_cur := engine.get_cursor(&s)
@@ -154,23 +146,23 @@ cmd_sync :: proc(args: []string) -> int {
 			allow_bulk = true
 		}
 	}
-	creds, ok := load_credentials(context.temp_allocator)
+	creds, ok := rt.load_credentials(context.temp_allocator)
 	if !ok {
 		fmt.eprintln("Not signed in. Run `visidrive login` first.")
 		return 1
 	}
-	ddir := data_dir()
+	ddir := rt.data_dir()
 	if !os.exists(ddir) {
 		_ = os.make_directory_all(ddir)
 	}
-	client := client_from_creds(creds)
+	client := rt.client_from_creds(creds)
 	cfg := engine.Engine_Config{
 		sync_dir              = creds.sync_dir,
 		device_name           = creds.device_name,
 		bulk_delete_threshold = engine.DEFAULT_BULK_DELETE_THRESHOLD,
 		allow_bulk_delete     = allow_bulk,
 	}
-	eng, eerr := engine.init_engine(state_db_path(), cfg, api.as_transport(&client))
+	eng, eerr := engine.init_engine(rt.state_db_path(), cfg, api.as_transport(&client))
 	if eerr != "" {
 		fmt.eprintf("Failed to open sync state: %s\n", eerr)
 		return 1
@@ -202,11 +194,11 @@ cmd_sync :: proc(args: []string) -> int {
 }
 
 cmd_set_paused :: proc(paused: bool) -> int {
-	ddir := data_dir()
+	ddir := rt.data_dir()
 	if !os.exists(ddir) {
 		_ = os.make_directory_all(ddir)
 	}
-	s, serr := engine.open_state_db(state_db_path())
+	s, serr := engine.open_state_db(rt.state_db_path())
 	if serr != "" {
 		fmt.eprintf("Failed to open sync state: %s\n", serr)
 		return 1
@@ -218,11 +210,11 @@ cmd_set_paused :: proc(paused: bool) -> int {
 }
 
 cmd_conflicts :: proc() -> int {
-	if !os.exists(state_db_path()) {
+	if !os.exists(rt.state_db_path()) {
 		fmt.println("No conflicts recorded.")
 		return 0
 	}
-	s, serr := engine.open_state_db(state_db_path())
+	s, serr := engine.open_state_db(rt.state_db_path())
 	if serr != "" {
 		fmt.eprintf("Failed to open sync state: %s\n", serr)
 		return 1
@@ -240,19 +232,19 @@ cmd_conflicts :: proc() -> int {
 }
 
 cmd_refresh_token :: proc() -> int {
-	creds, ok := load_credentials(context.temp_allocator)
+	creds, ok := rt.load_credentials(context.temp_allocator)
 	if !ok {
 		fmt.eprintln("Not signed in.")
 		return 1
 	}
-	client := client_from_creds(creds)
+	client := rt.client_from_creds(creds)
 	resp, err := api.refresh_device_token(&client, context.temp_allocator)
 	if err != "" {
 		fmt.eprintf("Token refresh failed: %s\n", err)
 		return 1
 	}
 	creds.token = resp.token
-	if serr := save_credentials(creds); serr != "" {
+	if serr := rt.save_credentials(creds); serr != "" {
 		fmt.eprintf("Failed to save refreshed token: %s\n", serr)
 		return 1
 	}
@@ -286,12 +278,12 @@ main :: proc() {
 				allow_bulk = true
 			}
 		}
-		creds, ok := load_credentials(context.temp_allocator)
+		creds, ok := rt.load_credentials(context.temp_allocator)
 		if !ok {
 			fmt.eprintln("Not signed in. Run `visidrive login` first.")
 			code = 1
 		} else {
-			code = run_daemon(creds, allow_bulk)
+			code = rt.run_daemon_blocking(creds, allow_bulk)
 		}
 	case "pause":
 		code = cmd_set_paused(true)

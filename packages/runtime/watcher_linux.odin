@@ -1,5 +1,5 @@
 #+build linux
-package main
+package syncruntime
 
 import "core:fmt"
 import "core:os"

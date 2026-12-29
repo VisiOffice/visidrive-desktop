@@ -1,0 +1,15 @@
+[Unit]
+Description=VisiDrive Sync Daemon (headless)
+Documentation=https://drive.visioffice.app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/visidrive daemon
+Restart=on-failure
+RestartSec=5
+Environment=HOME=%h
+
+[Install]
+WantedBy=default.target

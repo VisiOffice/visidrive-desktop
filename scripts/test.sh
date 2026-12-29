@@ -13,7 +13,21 @@ echo "==> Testing packages/engine (including deterministic simulation)"
 echo "==> Testing packages/api"
 ./scripts/odin.sh test packages/api -collection:visidrive=packages
 
+echo "==> Testing packages/runtime"
+./scripts/odin.sh test packages/runtime -collection:visidrive=packages
+
+echo "==> Testing apps/desktop view model"
+./scripts/odin.sh test apps/desktop -collection:visidrive=packages -collection:dagda=.tools/dagda-v0.22.0
+
 echo "==> Building visidrive CLI & daemon"
 ./scripts/odin.sh build apps/cli -collection:visidrive=packages -out:build/visidrive
 
-echo "==> All tests and builds passed"
+echo "==> Building visidrive-desktop GUI & tray app"
+./scripts/odin.sh build apps/desktop -collection:visidrive=packages -collection:dagda=.tools/dagda-v0.22.0 -out:build/visidrive-desktop
+
+echo "==> Headless Dagda smoke test (signed-out + demo signed-in)"
+SDL_VIDEODRIVER=dummy ./build/visidrive-desktop --no-daemon --theme dark --tree /tmp/visidrive-smoke-out.json >/dev/null
+SDL_VIDEODRIVER=dummy ./build/visidrive-desktop --demo --tab activity --theme dark --tree /tmp/visidrive-smoke-demo.json >/dev/null
+rm -f /tmp/visidrive-smoke-out.json /tmp/visidrive-smoke-demo.json
+
+echo "==> All tests, builds, and headless smoke checks passed"
