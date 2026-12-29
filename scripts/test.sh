@@ -30,4 +30,10 @@ SDL_VIDEODRIVER=dummy ./build/visidrive-desktop --no-daemon --theme dark --tree 
 SDL_VIDEODRIVER=dummy ./build/visidrive-desktop --demo --tab activity --theme dark --tree /tmp/visidrive-smoke-demo.json >/dev/null
 rm -f /tmp/visidrive-smoke-out.json /tmp/visidrive-smoke-demo.json
 
+echo "==> Testing Omarchy bar plugin model & status probe"
+python3 -m py_compile packaging/omarchy/rdo.visidrive/status.py
+if command -v node >/dev/null 2>&1; then
+  node packaging/omarchy/rdo.visidrive/model_test.mjs
+fi
+
 echo "==> All tests, builds, and headless smoke checks passed"

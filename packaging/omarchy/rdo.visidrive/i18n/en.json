@@ -1,0 +1,42 @@
+{
+  "title": "VisiDrive",
+  "upToDate": "UP TO DATE",
+  "syncing": "SYNCING",
+  "syncingPaused": "SYNCING PAUSED",
+  "actionNeeded": "ACTION NEEDED",
+  "notRunning": "DAEMON STOPPED",
+  "notSignedIn": "NOT SIGNED IN",
+  "stored": "Stored",
+  "usedOfQuota": "%1 of %2",
+  "tracked": {
+    "one": "%1 tracked item",
+    "other": "%1 tracked items"
+  },
+  "conflicts": {
+    "one": "%1 conflict — open VisiDrive to review",
+    "other": "%1 conflicts — open VisiDrive to review"
+  },
+  "recentFiles": "RECENT FILES",
+  "noFiles": "No files in ~/VisiDrive yet",
+  "untitled": "Untitled",
+  "login": "Sign in to VisiDrive",
+  "loginHelp": "Link this computer via your browser",
+  "notInstalled": "VisiDrive not installed",
+  "installHelp": "Run install-linux.sh from visidrive-desktop",
+  "pauseSyncing": "Pause syncing",
+  "resumeSyncing": "Resume syncing",
+  "syncNow": "Sync now",
+  "openFolder": "Open folder",
+  "openApp": "Open app",
+  "startingLogin": "Opening browser sign-in…",
+  "syncRequested": "Syncing ~/VisiDrive…",
+  "syncComplete": "Sync complete",
+  "statusParseFailed": "Could not read VisiDrive status",
+  "statusReadFailed": "VisiDrive status check failed",
+  "commandFailed": "VisiDrive command failed",
+  "unknownTime": "Unknown time",
+  "justNow": "Just now",
+  "minutesAgo": "%1m ago",
+  "hoursAgo": "%1h ago",
+  "daysAgo": "%1d ago"
+}

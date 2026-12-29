@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "rdo.visidrive",
+  "name": "VisiDrive",
+  "version": "1.0.0",
+  "author": "rdo",
+  "license": "MIT",
+  "description": "VisiDrive sync status, storage usage, quick actions, and recent files in the Omarchy bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "VisiDrive",
+    "description": "Sign in to VisiDrive, view storage usage, pause or trigger sync, and open recent files.",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 30
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 10,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 30
+      }
+    ]
+  }
+}

@@ -31,6 +31,24 @@ chmod 0755 "${APP_DIR}/visidrive.desktop"
 install -m 0644 packaging/linux/visidrive-daemon.service "${UNIT_DIR}/visidrive-daemon.service"
 install -m 0644 packaging/linux/visidrive-desktop.service "${UNIT_DIR}/visidrive-desktop.service"
 
+if [[ -d "${HOME}/.config/omarchy" ]]; then
+  PLUGIN_DIR="${HOME}/.config/omarchy/plugins/rdo.visidrive"
+  mkdir -p "${PLUGIN_DIR}/i18n"
+  install -m 0644 packaging/omarchy/rdo.visidrive/manifest.json "${PLUGIN_DIR}/manifest.json"
+  install -m 0644 packaging/omarchy/rdo.visidrive/Panel.qml "${PLUGIN_DIR}/Panel.qml"
+  install -m 0644 packaging/omarchy/rdo.visidrive/Service.qml "${PLUGIN_DIR}/Service.qml"
+  install -m 0644 packaging/omarchy/rdo.visidrive/VisiDriveIcon.qml "${PLUGIN_DIR}/VisiDriveIcon.qml"
+  install -m 0644 packaging/omarchy/rdo.visidrive/Model.js "${PLUGIN_DIR}/Model.js"
+  install -m 0755 packaging/omarchy/rdo.visidrive/status.py "${PLUGIN_DIR}/status.py"
+  install -m 0644 packaging/omarchy/rdo.visidrive/i18n/en.json "${PLUGIN_DIR}/i18n/en.json"
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell -q shell rescanPlugins || true
+  fi
+  if command -v omarchy >/dev/null 2>&1; then
+    omarchy bar put rdo.visidrive --after omarchy.dropbox >/dev/null 2>&1 || omarchy bar put rdo.visidrive --section right >/dev/null 2>&1 || true
+  fi
+fi
+
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache "${HOME}/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
