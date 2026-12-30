@@ -287,6 +287,7 @@ plan_reconcile :: proc(
 					version_id     = strings.clone(r.version_id, allocator),
 					sha256         = strings.clone(r.sha256, allocator),
 					size           = r.size,
+					modified       = strings.clone(r.modified, allocator),
 					role           = strings.clone(r.role, allocator),
 					shared         = true,
 					shared_root_id = strings.clone(r.shared_root_id, allocator),
@@ -338,6 +339,7 @@ plan_reconcile :: proc(
 					version_id     = strings.clone(r.version_id, allocator),
 					sha256         = strings.clone(r.sha256, allocator),
 					size           = r.size,
+					modified       = strings.clone(r.modified, allocator),
 					role           = strings.clone(r.role, allocator),
 					shared         = true,
 					shared_root_id = strings.clone(r.shared_root_id, allocator),
@@ -558,6 +560,7 @@ plan_reconcile :: proc(
 						version_id = strings.clone(r.version_id, allocator),
 						sha256     = strings.clone(r.sha256, allocator),
 						size       = r.size,
+						modified   = strings.clone(r.modified, allocator),
 					})
 				}
 			} else {
@@ -621,6 +624,7 @@ plan_reconcile :: proc(
 					version_id = strings.clone(r.version_id, allocator),
 					sha256     = strings.clone(r.sha256, allocator),
 					size       = r.size,
+					modified   = strings.clone(r.modified, allocator),
 				})
 			} else {
 				// Clean one-sided local delete -> move to Drive's Trash with expected_version_id!
@@ -737,6 +741,7 @@ plan_reconcile :: proc(
 				version_id     = strings.clone(r.version_id, allocator),
 				sha256         = strings.clone(r.sha256, allocator),
 				size           = r.size,
+				modified       = strings.clone(r.modified, allocator),
 				role           = strings.clone(r.role, allocator),
 				shared         = r.shared,
 				shared_root_id = strings.clone(r.shared_root_id, allocator),

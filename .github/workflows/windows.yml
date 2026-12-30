@@ -85,8 +85,18 @@ jobs:
           Write-Host "==> Testing packages/engine (including deterministic simulation)"
           & $odinExe test packages/engine "-collection:visidrive=packages"
 
+          Write-Host "==> Verifying Windows Cloud Files API (cfapi.h) struct ABI with MSVC"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsInstall 'VC\Auxiliary\Build\vcvars64.bat'
+          New-Item -ItemType Directory -Force build | Out-Null
+          & cmd.exe /c "call `"$vcvars`" >nul && cl /nologo /c /W4 /std:c11 /Fobuild\abi_check.obj packages\cloudfiles\abi_check.c"
+
           Write-Host "==> Testing packages/api"
           & $odinExe test packages/api "-collection:visidrive=packages"
+
+          Write-Host "==> Testing packages/cloudfiles"
+          & $odinExe test packages/cloudfiles "-collection:visidrive=packages"
 
           Write-Host "==> Testing packages/runtime"
           & $odinExe test packages/runtime "-collection:visidrive=packages"

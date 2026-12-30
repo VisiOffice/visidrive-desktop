@@ -145,7 +145,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 	}
 
 	prev_local, _ := load_local_tree(&eng.state, context.temp_allocator)
-	local_entries, serr := scan_local_disk(eng.cfg.sync_dir, prev_local[:], settle_window_ns, context.temp_allocator)
+	local_entries, serr := scan_local_disk(eng.cfg.sync_dir, prev_local[:], settle_window_ns, context.temp_allocator, eng.cfg.cloud)
 	if serr != "" {
 		return stats, serr
 	}
@@ -230,6 +230,10 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			res := eng.transport.upload_new(eng.transport.ctx, act.path, full, act.sha256, act.size)
 			if res.ok {
 				sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, act.path)
+				final_sha := res.sha256 if len(res.sha256) > 0 else act.sha256
+				if eng.cfg.cloud.active && eng.cfg.cloud.mark_in_sync != nil {
+					_ = eng.cfg.cloud.mark_in_sync(eng.cfg.cloud.ctx, full, res.node_id, res.version_id, final_sha)
+				}
 				_ = upsert_remote_entry(&eng.state, Remote_Entry{
 					node_id    = res.node_id,
 					parent_id  = res.parent_id,
@@ -237,7 +241,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 					name       = path_base(act.path),
 					is_folder  = false,
 					version_id = res.version_id,
-					sha256     = res.sha256 if len(res.sha256) > 0 else act.sha256,
+					sha256     = final_sha,
 					size       = res.size if res.size > 0 else sz,
 					modified   = res.modified,
 				})
@@ -248,7 +252,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 					name           = path_base(act.path),
 					is_folder      = false,
 					version_id     = res.version_id,
-					sha256         = res.sha256 if len(res.sha256) > 0 else act.sha256,
+					sha256         = final_sha,
 					size           = sz,
 					local_mtime_ns = mtime,
 					local_inode    = ino,
@@ -266,25 +270,30 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			res := eng.transport.upload_update(eng.transport.ctx, act.node_id, act.path, full, act.sha256, act.size, act.expected_version_id)
 			if res.ok {
 				sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, act.path)
+				final_nid := res.node_id if len(res.node_id) > 0 else act.node_id
+				final_sha := res.sha256 if len(res.sha256) > 0 else act.sha256
+				if eng.cfg.cloud.active && eng.cfg.cloud.mark_in_sync != nil {
+					_ = eng.cfg.cloud.mark_in_sync(eng.cfg.cloud.ctx, full, final_nid, res.version_id, final_sha)
+				}
 				_ = upsert_remote_entry(&eng.state, Remote_Entry{
-					node_id    = res.node_id if len(res.node_id) > 0 else act.node_id,
+					node_id    = final_nid,
 					parent_id  = res.parent_id,
 					path       = act.path,
 					name       = path_base(act.path),
 					is_folder  = false,
 					version_id = res.version_id,
-					sha256     = res.sha256 if len(res.sha256) > 0 else act.sha256,
+					sha256     = final_sha,
 					size       = sz,
 					modified   = res.modified,
 				})
 				_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
-					node_id        = res.node_id if len(res.node_id) > 0 else act.node_id,
+					node_id        = final_nid,
 					parent_id      = res.parent_id,
 					path           = act.path,
 					name           = path_base(act.path),
 					is_folder      = false,
 					version_id     = res.version_id,
-					sha256         = res.sha256 if len(res.sha256) > 0 else act.sha256,
+					sha256         = final_sha,
 					size           = sz,
 					local_mtime_ns = mtime,
 					local_inode    = ino,
@@ -384,7 +393,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			stats.downloaded += 1
 
 		case .Download_File:
-			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256, act.role, act.shared, act.shared_root_id, act.read_only); dl_err != "" {
+			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256, act.size, act.modified, act.role, act.shared, act.shared_root_id, act.read_only); dl_err != "" {
 				fmt.eprintf("sync error (download %s): %s\n", act.path, dl_err)
 				stats.errors += 1
 				continue
@@ -487,7 +496,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 				set_file_read_only(rescued_full, false)
 			}
 			// 2. Download server version to original path.
-			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256, act.role, act.shared, act.shared_root_id, act.read_only); dl_err != "" {
+			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256, act.size, act.modified, act.role, act.shared, act.shared_root_id, act.read_only); dl_err != "" {
 				// Restore original local file on download failure so nothing is misplaced.
 				_ = move_local_entry(eng.cfg.sync_dir, act.conflict_path, act.path)
 				fmt.eprintf("sync error (conflict download %s): %s\n", act.path, dl_err)
@@ -532,9 +541,14 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			stats.conflicts_resolved += 1
 
 		case .Mark_Agreed:
-			if act.read_only && !act.is_folder {
+			if !act.is_folder {
 				full := os_join(eng.cfg.sync_dir, act.path, context.temp_allocator)
-				set_file_read_only(full, true)
+				if act.read_only {
+					set_file_read_only(full, true)
+				}
+				if eng.cfg.cloud.active && eng.cfg.cloud.mark_in_sync != nil {
+					_ = eng.cfg.cloud.mark_in_sync(eng.cfg.cloud.ctx, full, act.node_id, act.version_id, act.sha256)
+				}
 			}
 			sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, act.path)
 			_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
@@ -563,6 +577,8 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 execute_download :: proc(
 	eng: ^Sync_Engine,
 	node_id, parent_id, rel_path, version_id, expected_sha256: string,
+	expected_size: i64 = 0,
+	modified := "",
 	role := "",
 	shared := false,
 	shared_root_id := "",
@@ -575,6 +591,58 @@ execute_download :: proc(
 			return fmt.tprintf("mkdir %s: %v", dir, merr)
 		}
 	}
+
+	// Online-only placeholder path (Windows Cloud Files API):
+	// Materialize as a 0-byte placeholder when the file does not exist locally
+	// yet, or when it is already dehydrated and not pinned offline.
+	if eng.cfg.cloud.active && eng.cfg.cloud.create_or_update_placeholder != nil {
+		use_placeholder := false
+		if !os.exists(full_dest) {
+			use_placeholder = true
+		} else if eng.cfg.cloud.is_dehydrated != nil {
+			dehydrated, _, _ := eng.cfg.cloud.is_dehydrated(eng.cfg.cloud.ctx, full_dest)
+			pinned := eng.cfg.cloud.is_pinned_offline != nil && eng.cfg.cloud.is_pinned_offline(eng.cfg.cloud.ctx, full_dest)
+			if dehydrated && !pinned {
+				use_placeholder = true
+			}
+		}
+		if use_placeholder {
+			if perr := eng.cfg.cloud.create_or_update_placeholder(
+				eng.cfg.cloud.ctx,
+				eng.cfg.sync_dir,
+				rel_path,
+				node_id,
+				version_id,
+				expected_sha256,
+				expected_size,
+				modified,
+				read_only,
+			); perr != "" {
+				return perr
+			}
+			if read_only {
+				set_file_read_only(full_dest, true)
+			}
+			sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, rel_path)
+			_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
+				node_id        = node_id,
+				parent_id      = parent_id,
+				path           = rel_path,
+				name           = path_base(rel_path),
+				is_folder      = false,
+				version_id     = version_id,
+				sha256         = expected_sha256,
+				size           = expected_size if expected_size > 0 else sz,
+				local_mtime_ns = mtime,
+				local_inode    = ino,
+				role           = role,
+				shared         = shared,
+				shared_root_id = shared_root_id,
+			})
+			return ""
+		}
+	}
+
 	tmp := make_temp_file_path(full_dest, context.temp_allocator)
 	dl := eng.transport.download_file(eng.transport.ctx, node_id, rel_path, version_id, tmp)
 	if !dl.ok {
@@ -604,6 +672,9 @@ execute_download :: proc(
 	}
 	if read_only {
 		set_file_read_only(full_dest, true)
+	}
+	if eng.cfg.cloud.active && eng.cfg.cloud.mark_in_sync != nil {
+		_ = eng.cfg.cloud.mark_in_sync(eng.cfg.cloud.ctx, full_dest, node_id, version_id, actual_sha)
 	}
 	sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, rel_path)
 	_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
@@ -640,6 +711,9 @@ execute_write_shortcut :: proc(
 	full_dest := os_join(eng.cfg.sync_dir, rel_path, context.temp_allocator)
 	set_file_read_only(full_dest, true)
 	sum := sha256_bytes(data, context.temp_allocator)
+	if eng.cfg.cloud.active && eng.cfg.cloud.mark_in_sync != nil {
+		_ = eng.cfg.cloud.mark_in_sync(eng.cfg.cloud.ctx, full_dest, node_id, "", sum)
+	}
 	sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, rel_path)
 	_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
 		node_id        = node_id,
