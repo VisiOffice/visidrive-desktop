@@ -7,13 +7,13 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
-import NS "core:sys/darwin/Foundation"
 import objc "core:sys/darwin/ObjectiveC"
 import "visidrive:engine"
 
 // macOS NSFileProviderManager domain registration & working-set signaling.
-// Dynamically loads FileProvider.framework so unbundled CLI / unsigned dev
-// binaries run cleanly without hard-linking FileProvider.
+// Dynamically loads FileProvider.framework and resolves _NSConcreteGlobalBlock
+// via dlsym so unbundled CLI / unsigned dev binaries run cleanly and we never
+// emit a duplicate foreign _NSConcreteGlobalBlock symbol alongside Dagda.
 
 @(private = "file") FP_DOMAIN_ID    :: "visidrive"
 @(private = "file") FP_DOMAIN_NAME  :: "VisiDrive"
@@ -29,16 +29,43 @@ foreign fp_objc {
 }
 
 @(private = "file")
-fp_noop_invoke :: proc "c" (err: rawptr) {
+ObjC_Block_Descriptor :: struct {
+	reserved: uintptr,
+	size:     uintptr,
+}
+
+@(private = "file")
+ObjC_Noop_Block :: struct {
+	isa:        rawptr,
+	flags:      i32,
+	reserved:   i32,
+	invoke:     proc "c" (block: rawptr, err: rawptr),
+	descriptor: ^ObjC_Block_Descriptor,
+}
+
+@(private = "file")
+fp_noop_invoke :: proc "c" (block: rawptr, err: rawptr) {
+	_ = block
 	_ = err
 }
 
-@(private = "file") FP_Obj :: ^NS.Object
+@(private = "file") g_fp_block_desc := ObjC_Block_Descriptor{
+	reserved = 0,
+	size     = size_of(ObjC_Noop_Block),
+}
+@(private = "file") g_fp_noop_block: ObjC_Noop_Block
+
+@(private = "file", objc_class = "NSObject")
+FP_Object :: struct {
+	using _: intrinsics.objc_object,
+}
+@(private = "file") FP_Obj :: ^FP_Object
 @(private = "file") fp_send :: intrinsics.objc_send
 
 @(private = "file") g_fp_mu: sync.Mutex
 @(private = "file") g_fp_loaded: bool
 @(private = "file") g_fp_lib: dynlib.Library
+@(private = "file") g_fp_sys_lib: dynlib.Library
 
 @(private = "file")
 fp_cls :: proc "contextless" (name: cstring) -> FP_Obj {
@@ -51,7 +78,7 @@ fp_ns_str :: proc "contextless" (s: string) -> FP_Obj {
 	if str == nil {
 		return nil
 	}
-	str = fp_send(FP_Obj, str, "initWithBytes:length:encoding:", raw_data(s), NS.UInteger(len(s)), NS.UInteger(4))
+	str = fp_send(FP_Obj, str, "initWithBytes:length:encoding:", raw_data(s), uint(len(s)), uint(4))
 	if str == nil {
 		return nil
 	}
@@ -82,13 +109,26 @@ fp_ensure_loaded :: proc() -> bool {
 	sync.mutex_lock(&g_fp_mu)
 	defer sync.mutex_unlock(&g_fp_mu)
 	if !g_fp_loaded {
-		lib, ok := dynlib.load_library("/System/Library/Frameworks/FileProvider.framework/FileProvider")
-		if ok {
+		if lib, ok := dynlib.load_library("/System/Library/Frameworks/FileProvider.framework/FileProvider"); ok {
 			g_fp_lib = lib
+		}
+		if sys_lib, ok := dynlib.load_library("/usr/lib/libSystem.B.dylib"); ok {
+			g_fp_sys_lib = sys_lib
+			if isa, sym_ok := dynlib.symbol_address(sys_lib, "_NSConcreteGlobalBlock"); sym_ok && isa != nil {
+				g_fp_noop_block = ObjC_Noop_Block{
+					isa        = isa,
+					flags      = 1 << 28, // BLOCK_IS_GLOBAL
+					reserved   = 0,
+					invoke     = fp_noop_invoke,
+					descriptor = &g_fp_block_desc,
+				}
+			}
 		}
 		g_fp_loaded = true
 	}
-	return fp_cls("NSFileProviderManager") != nil && fp_cls("NSFileProviderDomain") != nil
+	return g_fp_noop_block.isa != nil &&
+		fp_cls("NSFileProviderManager") != nil &&
+		fp_cls("NSFileProviderDomain") != nil
 }
 
 @(private = "file")
@@ -125,8 +165,7 @@ register_file_provider_domain :: proc() {
 	if mgr_cls == nil || dom == nil {
 		return
 	}
-	blk := intrinsics.objc_block(fp_noop_invoke)
-	fp_send(nil, mgr_cls, "addDomain:completionHandler:", dom, blk)
+	fp_send(nil, mgr_cls, "addDomain:completionHandler:", dom, rawptr(&g_fp_noop_block))
 }
 
 unregister_file_provider_domain :: proc() {
@@ -141,8 +180,7 @@ unregister_file_provider_domain :: proc() {
 	if mgr_cls == nil || dom == nil {
 		return
 	}
-	blk := intrinsics.objc_block(fp_noop_invoke)
-	fp_send(nil, mgr_cls, "removeDomain:completionHandler:", dom, blk)
+	fp_send(nil, mgr_cls, "removeDomain:completionHandler:", dom, rawptr(&g_fp_noop_block))
 }
 
 signal_file_provider_working_set :: proc() {
@@ -165,6 +203,5 @@ signal_file_provider_working_set :: proc() {
 	if ws_id == nil {
 		return
 	}
-	blk := intrinsics.objc_block(fp_noop_invoke)
-	fp_send(nil, mgr, "signalEnumeratorForContainerItemIdentifier:completionHandler:", ws_id, blk)
+	fp_send(nil, mgr, "signalEnumeratorForContainerItemIdentifier:completionHandler:", ws_id, rawptr(&g_fp_noop_block))
 }
