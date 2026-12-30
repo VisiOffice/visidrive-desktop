@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-0.3.0}"
+VERSION="${1:-0.4.0}"
 OUT_APPEX="${2:-build/VisiDriveFileProvider.appex}"
 BUILD_VER="${VERSION%%-*}"
 

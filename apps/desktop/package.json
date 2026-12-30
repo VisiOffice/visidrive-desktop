@@ -2,7 +2,7 @@
   "id": "app.visioffice.visidrive",
   "name": "VisiDrive",
   "executable": "visidrive-desktop",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "VisiOffice",
   "summary": "Keep your VisiOffice Drive folder synced on your desktop",
   "icons": [

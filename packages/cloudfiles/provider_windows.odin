@@ -253,7 +253,7 @@ provider_start :: proc(sync_dir: string, device_id: string, client: api.Client) 
 
 	wroot := to_win_path(sync_dir)
 	wname := win.utf8_to_wstring("VisiDrive", context.temp_allocator)
-	wver := win.utf8_to_wstring("0.3.0", context.temp_allocator)
+	wver := win.utf8_to_wstring("0.4.0", context.temp_allocator)
 	if wroot == nil || wname == nil || wver == nil {
 		return nil, false
 	}
