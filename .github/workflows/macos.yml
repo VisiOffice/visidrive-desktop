@@ -1,0 +1,216 @@
+name: macOS Build & DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version (MAJOR.MINOR.PATCH[-prerelease]). Defaults to apps/desktop/package.json."
+        required: false
+        type: string
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  macos-arm64:
+    name: Build, Test & Package macOS (arm64 DMG)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_VERSION:-}" ]]; then
+            VER="${INPUT_VERSION#v}"
+          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" == v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')"
+          fi
+          echo "PACKAGE_VERSION=$VER" >> "$GITHUB_ENV"
+
+      - name: Install SDL3 and FreeType (Homebrew)
+        run: brew install sdl3 freetype
+
+      - name: Install pinned Odin and Dagda
+        run: |
+          set -euo pipefail
+          bash scripts/setup-odin.sh
+          bash scripts/setup-dagda.sh
+          ODIN_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("visidrive.lock"))["odin"]["version"])')"
+          DAGDA_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("visidrive.lock"))["dagda"]["version"])')"
+          mkdir -p ".tools/dagda-${DAGDA_VER}/.tools"
+          ln -sfn "$PWD/.tools/odin-${ODIN_VER}" ".tools/dagda-${DAGDA_VER}/.tools/odin-${ODIN_VER}"
+
+      - name: Run Odin unit & simulation tests on macOS arm64
+        run: |
+          set -euo pipefail
+          DAGDA_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("visidrive.lock"))["dagda"]["version"])')"
+          DAGDA_DIR=".tools/dagda-${DAGDA_VER}"
+
+          echo "==> Testing packages/sqlite"
+          ./scripts/odin.sh test packages/sqlite -collection:visidrive=packages
+
+          echo "==> Testing packages/engine (including deterministic simulation)"
+          ./scripts/odin.sh test packages/engine -collection:visidrive=packages
+
+          echo "==> Testing packages/api"
+          ./scripts/odin.sh test packages/api -collection:visidrive=packages
+
+          echo "==> Testing packages/cloudfiles"
+          ./scripts/odin.sh test packages/cloudfiles -collection:visidrive=packages
+
+          echo "==> Testing packages/runtime (including FSEvents watcher)"
+          ./scripts/odin.sh test packages/runtime -collection:visidrive=packages
+
+          echo "==> Testing apps/desktop view model"
+          ./scripts/odin.sh test apps/desktop -collection:visidrive=packages -collection:dagda="$DAGDA_DIR"
+
+      - name: Import Apple Developer ID certificate (when secrets are set)
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APPLE_CERTIFICATE_BASE64:-}" || -z "${APPLE_CERTIFICATE_PASSWORD:-}" || -z "${APPLE_TEAM_ID:-}" ]]; then
+            echo "Apple Developer ID secrets not configured — packaging ad-hoc signed DMG."
+            echo "MACOS_SIGNED=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/visidrive-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          if [[ -z "$IDENTITY" ]]; then
+            echo "No Developer ID Application identity found in imported certificate" >&2
+            exit 1
+          fi
+          echo "Using macOS signing identity: $IDENTITY"
+          echo "DAGDA_MACOS_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "DAGDA_MACOS_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "MACOS_SIGNED=true" >> "$GITHUB_ENV"
+
+      - name: Build VisiDrive CLI & Desktop GUI (macOS arm64)
+        run: |
+          set -euo pipefail
+          DAGDA_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("visidrive.lock"))["dagda"]["version"])')"
+          DAGDA_DIR=".tools/dagda-${DAGDA_VER}"
+          mkdir -p build
+
+          ./scripts/odin.sh build apps/cli \
+            -collection:visidrive=packages \
+            -o:speed \
+            -out:build/visidrive
+
+          ./scripts/odin.sh build apps/desktop \
+            -collection:visidrive=packages \
+            -collection:dagda="$DAGDA_DIR" \
+            -define:DAGDA_DRIVER=false \
+            -o:speed \
+            -out:build/visidrive-desktop
+
+          ls -lh build/visidrive build/visidrive-desktop
+
+      - name: Smoke-test CLI and headless Dagda app on macOS
+        run: |
+          set -euo pipefail
+          ./build/visidrive version
+          ./build/visidrive status
+          DAGDA_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("visidrive.lock"))["dagda"]["version"])')"
+          ./scripts/odin.sh build apps/desktop \
+            -collection:visidrive=packages \
+            -collection:dagda=".tools/dagda-${DAGDA_VER}" \
+            -out:build/visidrive-desktop-driver
+          SDL_VIDEODRIVER=dummy ./build/visidrive-desktop-driver --no-daemon --theme dark --tree /tmp/visidrive-mac-smoke.json >/dev/null
+          SDL_VIDEODRIVER=dummy ./build/visidrive-desktop-driver --demo --tab activity --theme dark --tree /tmp/visidrive-mac-demo.json >/dev/null
+          rm -f /tmp/visidrive-mac-smoke.json /tmp/visidrive-mac-demo.json build/visidrive-desktop-driver
+
+      - name: Package VisiDrive.app, DMG, and CLI tarball (macOS arm64)
+        run: |
+          set -euo pipefail
+          DAGDA_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("visidrive.lock"))["dagda"]["version"])')"
+          DAGDA_DIR=".tools/dagda-${DAGDA_VER}"
+
+          /usr/bin/python3 "$DAGDA_DIR/scripts/dagda-package.py" macos \
+            --manifest apps/desktop/package.json \
+            --binary build/visidrive-desktop \
+            --out dist/macos \
+            --version "$PACKAGE_VERSION"
+
+          # Also package standalone CLI binary tarball for Terminal/Homebrew users.
+          mkdir -p "dist/macos/visidrive-cli-${PACKAGE_VERSION}-macos-arm64"
+          cp build/visidrive "dist/macos/visidrive-cli-${PACKAGE_VERSION}-macos-arm64/visidrive"
+          tar -C dist/macos -czf "dist/macos/visidrive-cli-${PACKAGE_VERSION}-macos-arm64.tar.gz" "visidrive-cli-${PACKAGE_VERSION}-macos-arm64"
+          rm -rf "dist/macos/visidrive-cli-${PACKAGE_VERSION}-macos-arm64"
+
+          ls -lh dist/macos/
+
+      - name: Sign and notarize macOS DMG (when Apple secrets are set)
+        if: env.MACOS_SIGNED == 'true'
+        timeout-minutes: 45
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          DMG_PATH="$(ls dist/macos/*.dmg | head -n 1)"
+          codesign --force --sign "$DAGDA_MACOS_SIGN_IDENTITY" --keychain "$DAGDA_MACOS_KEYCHAIN" --timestamp "$DMG_PATH"
+          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+            xcrun notarytool submit "$DMG_PATH" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait \
+              --timeout 40m
+            xcrun stapler staple "$DMG_PATH"
+            xcrun stapler validate "$DMG_PATH"
+          else
+            echo "APPLE_ID / APPLE_APP_PASSWORD not set — skipping notarization."
+          fi
+
+      - name: Clean up temporary macOS signing keychain
+        if: always() && env.DAGDA_MACOS_KEYCHAIN != ''
+        run: security delete-keychain "$DAGDA_MACOS_KEYCHAIN" || true
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: visidrive-macos-arm64-${{ env.PACKAGE_VERSION }}
+          if-no-files-found: error
+          path: |
+            dist/macos/*.dmg
+            dist/macos/*.app.zip
+            dist/macos/visidrive-cli-*-macos-arm64.tar.gz
+
+      - name: Attach macOS assets to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          DMG_PATH="$(ls dist/macos/*.dmg | head -n 1)"
+          CLI_PATH="$(ls dist/macos/visidrive-cli-*-macos-arm64.tar.gz | head -n 1)"
+          gh release upload "$TAG" "$DMG_PATH" "$CLI_PATH" --clobber

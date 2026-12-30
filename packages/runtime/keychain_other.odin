@@ -1,4 +1,5 @@
 #+build !windows
+#+build !darwin
 package syncruntime
 
 keychain_save_token :: proc(target_key: string, token: string) -> bool {

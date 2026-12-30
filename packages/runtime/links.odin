@@ -79,7 +79,7 @@ path_relative_to_sync_dir :: proc(input_path: string, sync_dir: string, allocato
 	cand_norm = strings.trim_right(cand_norm, "/")
 	prefix := fmt.tprintf("%s/", abs_sync_norm)
 
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Windows || ODIN_OS == .Darwin {
 		if len(cand_norm) >= len(prefix) && strings.equal_fold(cand_norm[:len(prefix)], prefix) {
 			rel_part := engine.normalize_rel_path(cand_norm[len(prefix):], allocator)
 			return rel_part, strings.clone(cand_abs, allocator)

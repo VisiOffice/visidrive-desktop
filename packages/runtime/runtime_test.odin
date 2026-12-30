@@ -145,3 +145,26 @@ test_shortcut_parsing_and_drive_urls :: proc(t: ^testing.T) {
 	testing.expect_value(t, t3.is_folder, true)
 	testing.expect_value(t, drive_share_url("https://drive.visioffice.app", t3.rel_path, t3.is_folder, context.temp_allocator), "https://drive.visioffice.app/?share=Reports%2F")
 }
+
+@(test)
+test_native_watcher_detects_new_file :: proc(t: ^testing.T) {
+	tmp, terr := os.make_directory_temp("", "visidrive-watch-test-*", context.temp_allocator)
+	testing.expect_value(t, terr, nil)
+	defer _ = os.remove_all(tmp)
+
+	w, werr := watcher_init(tmp)
+	testing.expect_value(t, werr, "")
+	defer watcher_destroy(&w)
+
+	target := engine.os_join(tmp, "hello.txt", context.temp_allocator)
+	testing.expect_value(t, os.write_entire_file(target, transmute([]byte)string("hello")), nil)
+
+	detected := false
+	for _ in 0 ..< 15 {
+		if watcher_poll(&w, 100) {
+			detected = true
+			break
+		}
+	}
+	testing.expect(t, detected, "native filesystem watcher should detect newly created file")
+}

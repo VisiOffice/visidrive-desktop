@@ -94,6 +94,8 @@ config_dir :: proc(allocator := context.temp_allocator) -> string {
 			return engine.os_join(appdata, "VisiDrive", allocator)
 		}
 		return engine.os_join(default_home(), "AppData\\Roaming\\VisiDrive", allocator)
+	} else when ODIN_OS == .Darwin {
+		return engine.os_join(default_home(), "Library/Application Support/VisiDrive", allocator)
 	} else {
 		xdg := get_env_str("XDG_CONFIG_HOME", context.temp_allocator)
 		if len(xdg) > 0 {
@@ -112,6 +114,8 @@ data_dir :: proc(allocator := context.temp_allocator) -> string {
 			return engine.os_join(local, "VisiDrive", allocator)
 		}
 		return engine.os_join(default_home(), "AppData\\Local\\VisiDrive", allocator)
+	} else when ODIN_OS == .Darwin {
+		return engine.os_join(default_home(), "Library/Application Support/VisiDrive", allocator)
 	} else {
 		xdg := get_env_str("XDG_DATA_HOME", context.temp_allocator)
 		if len(xdg) > 0 {
@@ -148,7 +152,10 @@ default_device_name :: proc(allocator := context.temp_allocator) -> string {
 		return strings.clone("Windows PC", allocator)
 	} else when ODIN_OS == .Darwin {
 		if host := get_env_str("HOSTNAME", context.temp_allocator); len(host) > 0 {
-			return strings.clone(strings.trim_space(host), allocator)
+			h := strings.trim_suffix(strings.trim_space(host), ".local")
+			if len(h) > 0 {
+				return strings.clone(h, allocator)
+			}
 		}
 		return strings.clone("Mac", allocator)
 	} else {
