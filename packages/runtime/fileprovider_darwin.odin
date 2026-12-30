@@ -28,48 +28,9 @@ foreign fp_objc {
 	fp_pool_pop :: proc(pool: rawptr) ---
 }
 
-foreign import fp_system "system:System"
 @(private = "file")
-foreign fp_system {
-	_NSConcreteGlobalBlock: intrinsics.objc_class
-}
-
-@(private = "file")
-ObjC_Block_Descriptor :: struct {
-	reserved: uintptr,
-	size:     uintptr,
-}
-
-@(private = "file")
-ObjC_Noop_Block :: struct {
-	isa:        rawptr,
-	flags:      i32,
-	reserved:   i32,
-	invoke:     proc "c" (block: rawptr, err: rawptr),
-	descriptor: ^ObjC_Block_Descriptor,
-}
-
-@(private = "file")
-fp_noop_invoke :: proc "c" (block: rawptr, err: rawptr) {
-	_ = block
+fp_noop_invoke :: proc "c" (err: rawptr) {
 	_ = err
-}
-
-@(private = "file")
-g_fp_block_desc := ObjC_Block_Descriptor{
-	reserved = 0,
-	size     = size_of(ObjC_Noop_Block),
-}
-
-@(private = "file")
-make_noop_completion_block :: proc() -> ObjC_Noop_Block {
-	return ObjC_Noop_Block{
-		isa        = &_NSConcreteGlobalBlock,
-		flags      = 1 << 28, // BLOCK_IS_GLOBAL
-		reserved   = 0,
-		invoke     = fp_noop_invoke,
-		descriptor = &g_fp_block_desc,
-	}
 }
 
 @(private = "file") FP_Obj :: ^NS.Object
@@ -164,8 +125,8 @@ register_file_provider_domain :: proc() {
 	if mgr_cls == nil || dom == nil {
 		return
 	}
-	blk := make_noop_completion_block()
-	fp_send(nil, mgr_cls, "addDomain:completionHandler:", dom, rawptr(&blk))
+	blk := intrinsics.objc_block(fp_noop_invoke)
+	fp_send(nil, mgr_cls, "addDomain:completionHandler:", dom, blk)
 }
 
 unregister_file_provider_domain :: proc() {
@@ -180,8 +141,8 @@ unregister_file_provider_domain :: proc() {
 	if mgr_cls == nil || dom == nil {
 		return
 	}
-	blk := make_noop_completion_block()
-	fp_send(nil, mgr_cls, "removeDomain:completionHandler:", dom, rawptr(&blk))
+	blk := intrinsics.objc_block(fp_noop_invoke)
+	fp_send(nil, mgr_cls, "removeDomain:completionHandler:", dom, blk)
 }
 
 signal_file_provider_working_set :: proc() {
@@ -204,6 +165,6 @@ signal_file_provider_working_set :: proc() {
 	if ws_id == nil {
 		return
 	}
-	blk := make_noop_completion_block()
-	fp_send(nil, mgr, "signalEnumeratorForContainerItemIdentifier:completionHandler:", ws_id, rawptr(&blk))
+	blk := intrinsics.objc_block(fp_noop_invoke)
+	fp_send(nil, mgr, "signalEnumeratorForContainerItemIdentifier:completionHandler:", ws_id, blk)
 }
