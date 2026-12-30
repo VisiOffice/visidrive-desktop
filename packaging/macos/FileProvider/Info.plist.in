@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>VisiDrive</string>
+	<key>CFBundleExecutable</key>
+	<string>VisiDriveFileProvider</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.visioffice.visidrive.FileProvider</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>VisiDriveFileProvider</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@BUILD_VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.fileprovider-nonui</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>VisiDriveFileProvider.VisiDriveExtension</string>
+		<key>NSExtensionFileProviderSupportsEnumeration</key>
+		<true/>
+		<key>NSFileProviderDomainUsageDescription</key>
+		<string>Syncs your VisiOffice Drive files on demand in Finder.</string>
+		<key>NSFileProviderExtensionCustomActions</key>
+		<array>
+			<dict>
+				<key>NSFileProviderExtensionActionIdentifier</key>
+				<string>app.visioffice.visidrive.action.open</string>
+				<key>NSFileProviderExtensionActionName</key>
+				<string>Open in VisiDrive</string>
+				<key>NSFileProviderExtensionActionActivationRule</key>
+				<string>TRUEPREDICATE</string>
+			</dict>
+			<dict>
+				<key>NSFileProviderExtensionActionIdentifier</key>
+				<string>app.visioffice.visidrive.action.share</string>
+				<key>NSFileProviderExtensionActionName</key>
+				<string>Share with VisiDrive…</string>
+				<key>NSFileProviderExtensionActionActivationRule</key>
+				<string>TRUEPREDICATE</string>
+			</dict>
+			<dict>
+				<key>NSFileProviderExtensionActionIdentifier</key>
+				<string>app.visioffice.visidrive.action.copyLink</string>
+				<key>NSFileProviderExtensionActionName</key>
+				<string>Copy VisiDrive link</string>
+				<key>NSFileProviderExtensionActionActivationRule</key>
+				<string>TRUEPREDICATE</string>
+			</dict>
+		</array>
+	</dict>
+</dict>
+</plist>

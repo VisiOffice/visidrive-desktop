@@ -19,6 +19,9 @@ echo "==> Testing packages/cloudfiles"
 echo "==> Testing packages/runtime"
 ./scripts/odin.sh test packages/runtime -collection:visidrive=packages
 
+echo "==> Testing packages/fpbridge"
+./scripts/odin.sh test packages/fpbridge -collection:visidrive=packages
+
 echo "==> Testing apps/desktop view model"
 ./scripts/odin.sh test apps/desktop -collection:visidrive=packages -collection:dagda=.tools/dagda-v0.22.0
 

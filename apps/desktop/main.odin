@@ -681,6 +681,7 @@ login_worker_proc :: proc(raw: rawptr) {
 	}
 	exe_path, icon_path := resolve_desktop_exe_and_icon(context.temp_allocator)
 	rt.register_explorer_integration(sync_dir, exe_path, icon_path)
+	rt.register_file_provider_domain()
 
 	sync.mutex_lock(&app.login_mu)
 	app.signing_in = false
@@ -725,6 +726,7 @@ handle_signout :: proc(app: ^Desktop_App) {
 		cloudfiles.provider_unregister(creds.sync_dir)
 	}
 	rt.unregister_explorer_integration()
+	rt.unregister_file_provider_domain()
 	rt.daemon_set_signed_out(&app.daemon)
 	set_notice(app, "")
 }
@@ -1041,6 +1043,7 @@ main :: proc() {
 		if creds, signed_in := rt.load_credentials(context.temp_allocator); signed_in {
 			exe_path, icon_path := resolve_desktop_exe_and_icon(context.temp_allocator)
 			rt.register_explorer_integration(creds.sync_dir, exe_path, icon_path)
+			rt.register_file_provider_domain()
 			rt.daemon_start(&app.daemon, creds)
 		}
 	}

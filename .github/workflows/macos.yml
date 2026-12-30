@@ -76,6 +76,9 @@ jobs:
           echo "==> Testing packages/runtime (including FSEvents watcher)"
           ./scripts/odin.sh test packages/runtime -collection:visidrive=packages
 
+          echo "==> Testing packages/fpbridge (C-ABI File Provider bridge)"
+          ./scripts/odin.sh test packages/fpbridge -collection:visidrive=packages
+
           echo "==> Testing apps/desktop view model"
           ./scripts/odin.sh test apps/desktop -collection:visidrive=packages -collection:dagda="$DAGDA_DIR"
 
@@ -130,7 +133,10 @@ jobs:
             -o:speed \
             -out:build/visidrive-desktop
 
-          ls -lh build/visidrive build/visidrive-desktop
+          echo "==> Building macOS File Provider Extension (.appex)"
+          bash scripts/build-macos-fileprovider.sh "$PACKAGE_VERSION" build/VisiDriveFileProvider.appex
+
+          ls -lh build/visidrive build/visidrive-desktop build/VisiDriveFileProvider.appex/Contents/MacOS/VisiDriveFileProvider
 
       - name: Smoke-test CLI and headless Dagda app on macOS
         run: |
@@ -157,6 +163,35 @@ jobs:
             --binary build/visidrive-desktop \
             --out dist/macos \
             --version "$PACKAGE_VERSION"
+
+          # Embed VisiDriveFileProvider.appex inside VisiDrive.app/Contents/PlugIns,
+          # re-sign inside-out, and rebuild DMG + .app.zip.
+          APP_BUNDLE="$(find dist/macos/staging -maxdepth 2 -name '*.app' -type d | head -n 1)"
+          mkdir -p "$APP_BUNDLE/Contents/PlugIns"
+          rm -rf "$APP_BUNDLE/Contents/PlugIns/VisiDriveFileProvider.appex"
+          cp -R build/VisiDriveFileProvider.appex "$APP_BUNDLE/Contents/PlugIns/VisiDriveFileProvider.appex"
+
+          if [[ "${MACOS_SIGNED:-false}" == "true" ]]; then
+            codesign --force --sign "$DAGDA_MACOS_SIGN_IDENTITY" --keychain "$DAGDA_MACOS_KEYCHAIN" --timestamp --options runtime \
+              --entitlements packaging/macos/FileProvider/FileProvider.entitlements \
+              "$APP_BUNDLE/Contents/PlugIns/VisiDriveFileProvider.appex"
+            codesign --force --sign "$DAGDA_MACOS_SIGN_IDENTITY" --keychain "$DAGDA_MACOS_KEYCHAIN" --timestamp --options runtime \
+              --entitlements packaging/macos/VisiDrive.entitlements \
+              "$APP_BUNDLE"
+          else
+            codesign --force --sign - "$APP_BUNDLE/Contents/PlugIns/VisiDriveFileProvider.appex"
+            codesign --force --sign - "$APP_BUNDLE"
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+          # Rebuild DMG with embedded File Provider extension.
+          DMG_PATH="$(ls dist/macos/*.dmg | head -n 1)"
+          rm -f "$DMG_PATH"
+          DMG_ROOT="$(mktemp -d)"
+          cp -R "$APP_BUNDLE" "$DMG_ROOT/$(basename "$APP_BUNDLE")"
+          ln -s /Applications "$DMG_ROOT/Applications"
+          hdiutil create -volname "VisiDrive ${PACKAGE_VERSION}" -srcfolder "$DMG_ROOT" -fs HFS+ -format UDZO -ov "$DMG_PATH"
+          rm -rf "$DMG_ROOT"
 
           # Also package standalone CLI binary tarball for Terminal/Homebrew users.
           mkdir -p "dist/macos/visidrive-cli-${PACKAGE_VERSION}-macos-arm64"

@@ -101,6 +101,9 @@ jobs:
           Write-Host "==> Testing packages/runtime"
           & $odinExe test packages/runtime "-collection:visidrive=packages"
 
+          Write-Host "==> Testing packages/fpbridge"
+          & $odinExe test packages/fpbridge "-collection:visidrive=packages"
+
           Write-Host "==> Testing apps/desktop view model"
           & $odinExe test apps/desktop "-collection:visidrive=packages" "-collection:dagda=$dagdaDir"
 
