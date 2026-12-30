@@ -99,6 +99,7 @@ cmd_logout :: proc() -> int {
 		}
 	}
 	rt.delete_credentials()
+	rt.unregister_explorer_integration()
 	fmt.println("Signed out and removed local device token.")
 	return 0
 }
@@ -330,7 +331,11 @@ cmd_link :: proc(args: []string) -> int {
 	fmt.println(url)
 	if copy_flag {
 		if !rt.copy_to_clipboard(url) {
-			fmt.eprintln("Warning: could not copy to clipboard (install wl-copy or xclip).")
+			when ODIN_OS == .Linux {
+				fmt.eprintln("Warning: could not copy to clipboard (install wl-copy or xclip).")
+			} else {
+				fmt.eprintln("Warning: could not copy to clipboard.")
+			}
 		}
 	}
 	return 0

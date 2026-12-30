@@ -7,30 +7,31 @@ import "visidrive:engine"
 
 @(test)
 test_credentials_and_prefs_roundtrip :: proc(t: ^testing.T) {
-	tmp := fmt.tprintf("/tmp/visidrive-runtime-test-%d", os.get_pid())
-	_ = os.remove_all(tmp)
+	tmp, terr := os.make_directory_temp("", "visidrive-runtime-test-*", context.temp_allocator)
+	testing.expect_value(t, terr, nil)
 	defer _ = os.remove_all(tmp)
 
-	old_xdg, had_xdg := os.lookup_env("XDG_CONFIG_HOME", context.temp_allocator)
-	_ = os.set_env("XDG_CONFIG_HOME", tmp)
+	old_cfg, had_cfg := os.lookup_env("VISIDRIVE_CONFIG_DIR", context.temp_allocator)
+	_ = os.set_env("VISIDRIVE_CONFIG_DIR", tmp)
 	defer {
-		if had_xdg {
-			_ = os.set_env("XDG_CONFIG_HOME", old_xdg)
+		if had_cfg {
+			_ = os.set_env("VISIDRIVE_CONFIG_DIR", old_cfg)
 		} else {
-			_ = os.unset_env("XDG_CONFIG_HOME")
+			_ = os.unset_env("VISIDRIVE_CONFIG_DIR")
 		}
 	}
 
 	_, ok0 := load_credentials(context.temp_allocator)
 	testing.expect(t, !ok0, "should not be signed in initially")
 
+	sample_sync := engine.os_join(tmp, "VisiDrive", context.temp_allocator)
 	creds := Credentials{
 		device_id    = "dev_123",
 		token        = "vd_secret_tok",
 		device_name  = "ThinkPad",
 		api_origin   = "https://drive.visioffice.app",
 		drive_origin = "https://drive.visioffice.app",
-		sync_dir     = "/tmp/VisiDrive",
+		sync_dir     = sample_sync,
 	}
 	err := save_credentials(creds)
 	testing.expect_value(t, err, "")
@@ -40,7 +41,7 @@ test_credentials_and_prefs_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, loaded.device_id, "dev_123")
 	testing.expect_value(t, loaded.token, "vd_secret_tok")
 	testing.expect_value(t, loaded.device_name, "ThinkPad")
-	testing.expect_value(t, loaded.sync_dir, "/tmp/VisiDrive")
+	testing.expect_value(t, loaded.sync_dir, sample_sync)
 
 	delete_credentials()
 	_, ok2 := load_credentials(context.temp_allocator)
@@ -92,8 +93,8 @@ test_activity_ring_and_formatters :: proc(t: ^testing.T) {
 
 @(test)
 test_shortcut_parsing_and_drive_urls :: proc(t: ^testing.T) {
-	tmp := fmt.tprintf("/tmp/visidrive-links-test-%d", os.get_pid())
-	_ = os.remove_all(tmp)
+	tmp, terr := os.make_directory_temp("", "visidrive-links-test-*", context.temp_allocator)
+	testing.expect_value(t, terr, nil)
 	defer _ = os.remove_all(tmp)
 
 	sync_dir := engine.os_join(tmp, "VisiDrive", context.temp_allocator)

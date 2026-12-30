@@ -58,7 +58,8 @@ path_relative_to_sync_dir :: proc(input_path: string, sync_dir: string, allocato
 	if len(abs_sync) == 0 {
 		abs_sync = sync_dir
 	}
-	abs_sync = strings.trim_right(abs_sync, "/")
+	abs_sync_norm, _ := strings.replace_all(abs_sync, "\\", "/", context.temp_allocator)
+	abs_sync_norm = strings.trim_right(abs_sync_norm, "/")
 
 	cand_abs := trimmed
 	if !filepath.is_abs(trimmed) {
@@ -74,14 +75,26 @@ path_relative_to_sync_dir :: proc(input_path: string, sync_dir: string, allocato
 		}
 	}
 
-	cand_abs = strings.trim_right(cand_abs, "/")
-	prefix := fmt.tprintf("%s/", abs_sync)
-	if strings.has_prefix(cand_abs, prefix) {
-		rel_part := engine.normalize_rel_path(cand_abs[len(prefix):], allocator)
-		return rel_part, strings.clone(cand_abs, allocator)
-	}
-	if cand_abs == abs_sync {
-		return "", strings.clone(cand_abs, allocator)
+	cand_norm, _ := strings.replace_all(cand_abs, "\\", "/", context.temp_allocator)
+	cand_norm = strings.trim_right(cand_norm, "/")
+	prefix := fmt.tprintf("%s/", abs_sync_norm)
+
+	when ODIN_OS == .Windows {
+		if len(cand_norm) >= len(prefix) && strings.equal_fold(cand_norm[:len(prefix)], prefix) {
+			rel_part := engine.normalize_rel_path(cand_norm[len(prefix):], allocator)
+			return rel_part, strings.clone(cand_abs, allocator)
+		}
+		if strings.equal_fold(cand_norm, abs_sync_norm) {
+			return "", strings.clone(cand_abs, allocator)
+		}
+	} else {
+		if strings.has_prefix(cand_norm, prefix) {
+			rel_part := engine.normalize_rel_path(cand_norm[len(prefix):], allocator)
+			return rel_part, strings.clone(cand_abs, allocator)
+		}
+		if cand_norm == abs_sync_norm {
+			return "", strings.clone(cand_abs, allocator)
+		}
 	}
 	return "", strings.clone(cand_abs, allocator)
 }
@@ -175,42 +188,62 @@ drive_share_url :: proc(drive_origin: string, rel_path: string, is_folder: bool,
 	return fmt.aprintf("%s/?share=%s", origin, api.url_encode_component(key, context.temp_allocator), allocator = allocator)
 }
 
-// copy_to_clipboard copies text to the system clipboard using standard platform
-// CLI utilities (wl-copy / xclip / xsel on Linux; pbcopy on macOS).
-copy_to_clipboard :: proc(text: string) -> bool {
-	candidates: [][]string
-	when ODIN_OS == .Darwin {
-		candidates = [][]string{{"pbcopy"}}
-	} else when ODIN_OS == .Linux {
-		candidates = [][]string{
-			{"wl-copy"},
-			{"xclip", "-selection", "clipboard"},
-			{"xsel", "--clipboard", "--input"},
-		}
-	} else {
-		return false
+// resolve_open_url resolves the browser URL for a synced file, folder, or
+// shortcut (.sheet/.vwrite/.visideck), preferring a signed-in editor link for
+// linked cloud apps.
+resolve_open_url :: proc(input_path: string, allocator := context.temp_allocator) -> (url: string, ok: bool) {
+	creds, signed_in := load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else default_sync_dir()
+	drive_origin := creds.drive_origin if signed_in && len(creds.drive_origin) > 0 else api.DEFAULT_DRIVE_ORIGIN
+
+	target, tok := resolve_sync_target(input_path, sync_dir, state_db_path(), context.temp_allocator)
+	if !tok {
+		return "", false
 	}
 
-	for cmd in candidates {
-		r_pipe, w_pipe, perr := os.pipe()
-		if perr != nil {
-			continue
-		}
-		proc_handle, serr := os.process_start(os.Process_Desc{
-			command = cmd,
-			stdin   = r_pipe,
-		})
-		_ = os.close(r_pipe)
-		if serr != nil {
-			_ = os.close(w_pipe)
-			continue
-		}
-		_, werr := os.write(w_pipe, transmute([]byte)text)
-		_ = os.close(w_pipe)
-		state, wait_err := os.process_wait(proc_handle)
-		if werr == nil && wait_err == nil && state.exited && state.exit_code == 0 {
-			return true
+	if signed_in && len(target.rel_path) > 0 && engine.is_remote_linked_app(target.app) {
+		client := client_from_creds(creds)
+		if editor_url, err := api.open_linked_url(&client, target.rel_path, allocator); err == "" && len(editor_url) > 0 {
+			return editor_url, true
 		}
 	}
-	return false
+	if len(target.shortcut_url) > 0 {
+		return strings.clone(target.shortcut_url, allocator), true
+	}
+	if len(target.node_id) > 0 {
+		return drive_item_url(drive_origin, target.node_id, allocator), true
+	}
+	return "", false
+}
+
+// resolve_share_url resolves the Drive share dialog URL for a synced item.
+resolve_share_url :: proc(input_path: string, allocator := context.temp_allocator) -> (url: string, ok: bool) {
+	creds, signed_in := load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else default_sync_dir()
+	drive_origin := creds.drive_origin if signed_in && len(creds.drive_origin) > 0 else api.DEFAULT_DRIVE_ORIGIN
+
+	target, tok := resolve_sync_target(input_path, sync_dir, state_db_path(), context.temp_allocator)
+	if !tok || len(target.rel_path) == 0 {
+		return "", false
+	}
+	return drive_share_url(drive_origin, target.rel_path, target.is_folder, allocator), true
+}
+
+// resolve_item_link_url resolves the shareable Drive item URL for a synced item.
+resolve_item_link_url :: proc(input_path: string, allocator := context.temp_allocator) -> (url: string, ok: bool) {
+	creds, signed_in := load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else default_sync_dir()
+	drive_origin := creds.drive_origin if signed_in && len(creds.drive_origin) > 0 else api.DEFAULT_DRIVE_ORIGIN
+
+	target, tok := resolve_sync_target(input_path, sync_dir, state_db_path(), context.temp_allocator)
+	if !tok {
+		return "", false
+	}
+	if len(target.node_id) > 0 {
+		return drive_item_url(drive_origin, target.node_id, allocator), true
+	}
+	if len(target.shortcut_url) > 0 {
+		return strings.clone(target.shortcut_url, allocator), true
+	}
+	return "", false
 }

@@ -4,7 +4,11 @@ import "core:c"
 import "core:fmt"
 import "core:strings"
 
-foreign import libsqlite3 "system:sqlite3"
+when ODIN_OS == .Windows {
+	foreign import libsqlite3 "system:sqlite3.lib"
+} else {
+	foreign import libsqlite3 "system:sqlite3"
+}
 
 DB :: struct {}
 Stmt :: struct {}

@@ -58,6 +58,16 @@ get_env_str :: proc(key: string, allocator := context.temp_allocator) -> string 
 }
 
 default_home :: proc(allocator := context.temp_allocator) -> string {
+	when ODIN_OS == .Windows {
+		if up := get_env_str("USERPROFILE", allocator); len(up) > 0 {
+			return up
+		}
+		drive := get_env_str("HOMEDRIVE", context.temp_allocator)
+		hpath := get_env_str("HOMEPATH", context.temp_allocator)
+		if len(drive) > 0 && len(hpath) > 0 {
+			return strings.concatenate({drive, hpath}, allocator)
+		}
+	}
 	h := get_env_str("HOME", allocator)
 	if len(h) == 0 {
 		return "."
@@ -66,19 +76,39 @@ default_home :: proc(allocator := context.temp_allocator) -> string {
 }
 
 config_dir :: proc(allocator := context.temp_allocator) -> string {
-	xdg := get_env_str("XDG_CONFIG_HOME", context.temp_allocator)
-	if len(xdg) > 0 {
-		return engine.os_join(xdg, "visidrive", allocator)
+	if env_cfg := get_env_str("VISIDRIVE_CONFIG_DIR", allocator); len(env_cfg) > 0 {
+		return env_cfg
 	}
-	return engine.os_join(engine.os_join(default_home(), ".config", context.temp_allocator), "visidrive", allocator)
+	when ODIN_OS == .Windows {
+		if appdata := get_env_str("APPDATA", context.temp_allocator); len(appdata) > 0 {
+			return engine.os_join(appdata, "VisiDrive", allocator)
+		}
+		return engine.os_join(default_home(), "AppData\\Roaming\\VisiDrive", allocator)
+	} else {
+		xdg := get_env_str("XDG_CONFIG_HOME", context.temp_allocator)
+		if len(xdg) > 0 {
+			return engine.os_join(xdg, "visidrive", allocator)
+		}
+		return engine.os_join(engine.os_join(default_home(), ".config", context.temp_allocator), "visidrive", allocator)
+	}
 }
 
 data_dir :: proc(allocator := context.temp_allocator) -> string {
-	xdg := get_env_str("XDG_DATA_HOME", context.temp_allocator)
-	if len(xdg) > 0 {
-		return engine.os_join(xdg, "visidrive", allocator)
+	if env_data := get_env_str("VISIDRIVE_DATA_DIR", allocator); len(env_data) > 0 {
+		return env_data
 	}
-	return engine.os_join(engine.os_join(default_home(), ".local/share", context.temp_allocator), "visidrive", allocator)
+	when ODIN_OS == .Windows {
+		if local := get_env_str("LOCALAPPDATA", context.temp_allocator); len(local) > 0 {
+			return engine.os_join(local, "VisiDrive", allocator)
+		}
+		return engine.os_join(default_home(), "AppData\\Local\\VisiDrive", allocator)
+	} else {
+		xdg := get_env_str("XDG_DATA_HOME", context.temp_allocator)
+		if len(xdg) > 0 {
+			return engine.os_join(xdg, "visidrive", allocator)
+		}
+		return engine.os_join(engine.os_join(default_home(), ".local/share", context.temp_allocator), "visidrive", allocator)
+	}
 }
 
 credentials_path :: proc(allocator := context.temp_allocator) -> string {
@@ -101,13 +131,25 @@ default_sync_dir :: proc(allocator := context.temp_allocator) -> string {
 }
 
 default_device_name :: proc(allocator := context.temp_allocator) -> string {
-	if data, err := os.read_entire_file_from_path("/etc/hostname", context.temp_allocator); err == nil {
-		h := strings.trim_space(string(data))
-		if len(h) > 0 {
-			return strings.clone(h, allocator)
+	when ODIN_OS == .Windows {
+		if comp := get_env_str("COMPUTERNAME", context.temp_allocator); len(comp) > 0 {
+			return strings.clone(strings.trim_space(comp), allocator)
 		}
+		return strings.clone("Windows PC", allocator)
+	} else when ODIN_OS == .Darwin {
+		if host := get_env_str("HOSTNAME", context.temp_allocator); len(host) > 0 {
+			return strings.clone(strings.trim_space(host), allocator)
+		}
+		return strings.clone("Mac", allocator)
+	} else {
+		if data, err := os.read_entire_file_from_path("/etc/hostname", context.temp_allocator); err == nil {
+			h := strings.trim_space(string(data))
+			if len(h) > 0 {
+				return strings.clone(h, allocator)
+			}
+		}
+		return strings.clone("Linux Desktop", allocator)
 	}
-	return strings.clone("Linux Desktop", allocator)
 }
 
 current_platform :: proc() -> string {
@@ -120,6 +162,15 @@ current_platform :: proc() -> string {
 	}
 }
 
+@(private = "file")
+token_keychain_target :: proc(allocator := context.temp_allocator) -> string {
+	if env_cfg := get_env_str("VISIDRIVE_CONFIG_DIR", context.temp_allocator); len(env_cfg) > 0 {
+		tag := engine.sha256_bytes(transmute([]byte)env_cfg, context.temp_allocator)
+		return fmt.aprintf("VisiOffice:VisiDrive:token:%s", tag[:16], allocator = allocator)
+	}
+	return strings.clone("VisiOffice:VisiDrive:token", allocator)
+}
+
 save_credentials :: proc(creds: Credentials) -> string {
 	cdir := config_dir()
 	if !os.exists(cdir) {
@@ -127,7 +178,15 @@ save_credentials :: proc(creds: Credentials) -> string {
 			return fmt.tprintf("create %s: %v", cdir, err)
 		}
 	}
-	bytes, merr := json.marshal(creds, {pretty = true}, context.temp_allocator)
+
+	to_write := creds
+	// On Windows, keep the secret device token in Windows Credential Manager
+	// and write only non-secret device metadata to credentials.json.
+	if len(creds.token) > 0 && keychain_save_token(token_keychain_target(), creds.token) {
+		to_write.token = ""
+	}
+
+	bytes, merr := json.marshal(to_write, {pretty = true}, context.temp_allocator)
 	if merr != nil {
 		return "marshal credentials failed"
 	}
@@ -153,6 +212,11 @@ load_credentials :: proc(allocator := context.allocator) -> (creds: Credentials,
 	if uerr := json.unmarshal(data, &creds, allocator = allocator); uerr != nil {
 		return {}, false
 	}
+	if len(creds.token) == 0 {
+		if kc_tok, kc_ok := keychain_load_token(token_keychain_target(), allocator); kc_ok {
+			creds.token = kc_tok
+		}
+	}
 	if len(creds.api_origin) == 0 {
 		creds.api_origin = strings.clone(api.DEFAULT_API_ORIGIN, allocator)
 	}
@@ -169,6 +233,7 @@ load_credentials :: proc(allocator := context.allocator) -> (creds: Credentials,
 }
 
 delete_credentials :: proc() {
+	keychain_delete_token(token_keychain_target())
 	_ = os.remove(credentials_path())
 }
 
