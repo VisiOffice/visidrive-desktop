@@ -29,18 +29,22 @@ CREATE TABLE IF NOT EXISTS local_tree (
 );
 
 CREATE TABLE IF NOT EXISTS remote_tree (
-	node_id     TEXT PRIMARY KEY,
-	parent_id   TEXT NOT NULL DEFAULT '',
-	path        TEXT NOT NULL DEFAULT '',
-	name        TEXT NOT NULL,
-	is_folder   INTEGER NOT NULL DEFAULT 0,
-	version_id  TEXT NOT NULL DEFAULT '',
-	sha256      TEXT NOT NULL DEFAULT '',
-	size        INTEGER NOT NULL DEFAULT 0,
-	modified    TEXT NOT NULL DEFAULT '',
-	app         TEXT NOT NULL DEFAULT '',
-	locked      INTEGER NOT NULL DEFAULT 0,
-	scan_status TEXT NOT NULL DEFAULT 'clean'
+	node_id        TEXT PRIMARY KEY,
+	parent_id      TEXT NOT NULL DEFAULT '',
+	path           TEXT NOT NULL DEFAULT '',
+	name           TEXT NOT NULL,
+	is_folder      INTEGER NOT NULL DEFAULT 0,
+	version_id     TEXT NOT NULL DEFAULT '',
+	sha256         TEXT NOT NULL DEFAULT '',
+	size           INTEGER NOT NULL DEFAULT 0,
+	modified       TEXT NOT NULL DEFAULT '',
+	app            TEXT NOT NULL DEFAULT '',
+	locked         INTEGER NOT NULL DEFAULT 0,
+	scan_status    TEXT NOT NULL DEFAULT 'clean',
+	role           TEXT NOT NULL DEFAULT '',
+	shared         INTEGER NOT NULL DEFAULT 0,
+	shared_root_id TEXT NOT NULL DEFAULT '',
+	owner_email    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_remote_tree_path ON remote_tree(path);
 
@@ -56,7 +60,10 @@ CREATE TABLE IF NOT EXISTS agreed_tree (
 	local_mtime_ns INTEGER NOT NULL DEFAULT 0,
 	local_inode    INTEGER NOT NULL DEFAULT 0,
 	app            TEXT NOT NULL DEFAULT '',
-	locked         INTEGER NOT NULL DEFAULT 0
+	locked         INTEGER NOT NULL DEFAULT 0,
+	role           TEXT NOT NULL DEFAULT '',
+	shared         INTEGER NOT NULL DEFAULT 0,
+	shared_root_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_agreed_tree_path ON agreed_tree(path);
 
@@ -78,6 +85,14 @@ open_state_db :: proc(path: string, allocator := context.temp_allocator) -> (s: 
 		sqlite.close(db)
 		return {}, e
 	}
+	// Idempotent migrations for pre-v0.2.0 state.db files (duplicate-column errors ignored).
+	_ = sqlite.exec_sql(db, "ALTER TABLE remote_tree ADD COLUMN role TEXT NOT NULL DEFAULT '';", context.temp_allocator)
+	_ = sqlite.exec_sql(db, "ALTER TABLE remote_tree ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;", context.temp_allocator)
+	_ = sqlite.exec_sql(db, "ALTER TABLE remote_tree ADD COLUMN shared_root_id TEXT NOT NULL DEFAULT '';", context.temp_allocator)
+	_ = sqlite.exec_sql(db, "ALTER TABLE remote_tree ADD COLUMN owner_email TEXT NOT NULL DEFAULT '';", context.temp_allocator)
+	_ = sqlite.exec_sql(db, "ALTER TABLE agreed_tree ADD COLUMN role TEXT NOT NULL DEFAULT '';", context.temp_allocator)
+	_ = sqlite.exec_sql(db, "ALTER TABLE agreed_tree ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;", context.temp_allocator)
+	_ = sqlite.exec_sql(db, "ALTER TABLE agreed_tree ADD COLUMN shared_root_id TEXT NOT NULL DEFAULT '';", context.temp_allocator)
 	return State_DB{db = db}, ""
 }
 
@@ -219,8 +234,8 @@ replace_remote_tree :: proc(s: ^State_DB, entries: []Remote_Entry) -> string {
 		return e
 	}
 	stmt, err := sqlite.prepare(s.db, `
-		INSERT INTO remote_tree (node_id, parent_id, path, name, is_folder, version_id, sha256, size, modified, app, locked, scan_status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`)
+		INSERT INTO remote_tree (node_id, parent_id, path, name, is_folder, version_id, sha256, size, modified, app, locked, scan_status, role, shared, shared_root_id, owner_email)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`)
 	if err != "" {
 		sqlite.exec_sql(s.db, "ROLLBACK;")
 		return err
@@ -242,6 +257,10 @@ replace_remote_tree :: proc(s: ^State_DB, entries: []Remote_Entry) -> string {
 		sqlite.bind_str(stmt, 10, e.app)
 		sqlite.bind_bool(stmt, 11, e.locked)
 		sqlite.bind_str(stmt, 12, e.scan_status if len(e.scan_status) > 0 else "clean")
+		sqlite.bind_str(stmt, 13, e.role)
+		sqlite.bind_bool(stmt, 14, e.shared)
+		sqlite.bind_str(stmt, 15, e.shared_root_id)
+		sqlite.bind_str(stmt, 16, e.owner_email)
 		if int(sqlite.step(stmt)) != sqlite.DONE {
 			sqlite.exec_sql(s.db, "ROLLBACK;")
 			return "insert remote_tree failed"
@@ -252,8 +271,8 @@ replace_remote_tree :: proc(s: ^State_DB, entries: []Remote_Entry) -> string {
 
 upsert_remote_entry :: proc(s: ^State_DB, e: Remote_Entry) -> string {
 	stmt, err := sqlite.prepare(s.db, `
-		INSERT INTO remote_tree (node_id, parent_id, path, name, is_folder, version_id, sha256, size, modified, app, locked, scan_status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO remote_tree (node_id, parent_id, path, name, is_folder, version_id, sha256, size, modified, app, locked, scan_status, role, shared, shared_root_id, owner_email)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET
 			parent_id = excluded.parent_id,
 			path = excluded.path,
@@ -265,7 +284,11 @@ upsert_remote_entry :: proc(s: ^State_DB, e: Remote_Entry) -> string {
 			modified = excluded.modified,
 			app = excluded.app,
 			locked = excluded.locked,
-			scan_status = excluded.scan_status;`)
+			scan_status = excluded.scan_status,
+			role = excluded.role,
+			shared = excluded.shared,
+			shared_root_id = excluded.shared_root_id,
+			owner_email = excluded.owner_email;`)
 	if err != "" {
 		return err
 	}
@@ -282,6 +305,10 @@ upsert_remote_entry :: proc(s: ^State_DB, e: Remote_Entry) -> string {
 	sqlite.bind_str(stmt, 10, e.app)
 	sqlite.bind_bool(stmt, 11, e.locked)
 	sqlite.bind_str(stmt, 12, e.scan_status if len(e.scan_status) > 0 else "clean")
+	sqlite.bind_str(stmt, 13, e.role)
+	sqlite.bind_bool(stmt, 14, e.shared)
+	sqlite.bind_str(stmt, 15, e.shared_root_id)
+	sqlite.bind_str(stmt, 16, e.owner_email)
 	if int(sqlite.step(stmt)) != sqlite.DONE {
 		return "upsert remote_tree failed"
 	}
@@ -303,7 +330,7 @@ delete_remote_entry :: proc(s: ^State_DB, node_id: string) -> string {
 
 load_remote_tree :: proc(s: ^State_DB, allocator := context.allocator) -> (out: [dynamic]Remote_Entry, err: string) {
 	out = make([dynamic]Remote_Entry, allocator)
-	stmt, perr := sqlite.prepare(s.db, "SELECT node_id, parent_id, path, name, is_folder, version_id, sha256, size, modified, app, locked, scan_status FROM remote_tree ORDER BY path ASC;")
+	stmt, perr := sqlite.prepare(s.db, "SELECT node_id, parent_id, path, name, is_folder, version_id, sha256, size, modified, app, locked, scan_status, role, shared, shared_root_id, owner_email FROM remote_tree ORDER BY path ASC;")
 	if perr != "" {
 		return out, perr
 	}
@@ -311,30 +338,73 @@ load_remote_tree :: proc(s: ^State_DB, allocator := context.allocator) -> (out: 
 
 	for int(sqlite.step(stmt)) == sqlite.ROW {
 		append(&out, Remote_Entry{
-			node_id     = sqlite.col_str(stmt, 0, allocator),
-			parent_id   = sqlite.col_str(stmt, 1, allocator),
-			path        = sqlite.col_str(stmt, 2, allocator),
-			name        = sqlite.col_str(stmt, 3, allocator),
-			is_folder   = sqlite.col_bool(stmt, 4),
-			version_id  = sqlite.col_str(stmt, 5, allocator),
-			sha256      = sqlite.col_str(stmt, 6, allocator),
-			size        = sqlite.col_i64(stmt, 7),
-			modified    = sqlite.col_str(stmt, 8, allocator),
-			app         = sqlite.col_str(stmt, 9, allocator),
-			locked      = sqlite.col_bool(stmt, 10),
-			scan_status = sqlite.col_str(stmt, 11, allocator),
+			node_id        = sqlite.col_str(stmt, 0, allocator),
+			parent_id      = sqlite.col_str(stmt, 1, allocator),
+			path           = sqlite.col_str(stmt, 2, allocator),
+			name           = sqlite.col_str(stmt, 3, allocator),
+			is_folder      = sqlite.col_bool(stmt, 4),
+			version_id     = sqlite.col_str(stmt, 5, allocator),
+			sha256         = sqlite.col_str(stmt, 6, allocator),
+			size           = sqlite.col_i64(stmt, 7),
+			modified       = sqlite.col_str(stmt, 8, allocator),
+			app            = sqlite.col_str(stmt, 9, allocator),
+			locked         = sqlite.col_bool(stmt, 10),
+			scan_status    = sqlite.col_str(stmt, 11, allocator),
+			role           = sqlite.col_str(stmt, 12, allocator),
+			shared         = sqlite.col_bool(stmt, 13),
+			shared_root_id = sqlite.col_str(stmt, 14, allocator),
+			owner_email    = sqlite.col_str(stmt, 15, allocator),
 		})
 	}
 	return out, ""
 }
 
+// disambiguate_shared_top_name appends the owner label (or short node_id) when
+// two top-level shared items share the same name under "Shared with me/".
+@(private = "file")
+disambiguate_shared_top_name :: proc(name, owner_email, node_id: string, allocator := context.temp_allocator) -> string {
+	tag := owner_email
+	if at := strings.index_byte(tag, '@'); at > 0 {
+		tag = tag[:at]
+	}
+	if len(tag) == 0 {
+		tag = node_id[:min(8, len(node_id))]
+	}
+	dot := strings.last_index_byte(name, '.')
+	if dot > 0 {
+		return fmt.aprintf("%s (%s)%s", name[:dot], tag, name[dot:], allocator = allocator)
+	}
+	return fmt.aprintf("%s (%s)", name, tag, allocator = allocator)
+}
+
 // rebuild_remote_paths reconstructs canonical relative paths for every entry in
-// remote_tree from (node_id, parent_id, name) rooted at root_id, dropping any
-// orphaned entries whose ancestor was trashed/deleted.
+// remote_tree from (node_id, parent_id, name) rooted at root_id (or under
+// "Shared with me" for shared items rooted at SHARED_VIRTUAL_ROOT_ID), dropping
+// any orphaned entries whose ancestor was trashed/deleted/revoked.
 rebuild_remote_paths :: proc(entries: ^[dynamic]Remote_Entry, root_id: string, allocator := context.allocator) {
 	by_id := make(map[string]int, len(entries) * 2 + 1, context.temp_allocator)
 	for e, idx in entries {
 		by_id[e.node_id] = idx
+	}
+
+	// Detect colliding top-level shared item names under "Shared with me/".
+	shared_name_counts := make(map[string]int, 16, context.temp_allocator)
+	for e in entries {
+		if e.parent_id == SHARED_VIRTUAL_ROOT_ID && len(e.name) > 0 {
+			lower := strings.to_lower(e.name, context.temp_allocator)
+			shared_name_counts[lower] = shared_name_counts[lower] + 1
+		}
+	}
+	shared_top_name := make(map[string]string, 16, context.temp_allocator)
+	for e in entries {
+		if e.parent_id == SHARED_VIRTUAL_ROOT_ID && len(e.name) > 0 {
+			lower := strings.to_lower(e.name, context.temp_allocator)
+			if shared_name_counts[lower] > 1 {
+				shared_top_name[e.node_id] = disambiguate_shared_top_name(e.name, e.owner_email, e.node_id, context.temp_allocator)
+			} else {
+				shared_top_name[e.node_id] = e.name
+			}
+		}
 	}
 
 	resolved := make([dynamic]Remote_Entry, 0, len(entries), allocator)
@@ -342,24 +412,30 @@ rebuild_remote_paths :: proc(entries: ^[dynamic]Remote_Entry, root_id: string, a
 		if len(e.name) == 0 {
 			continue
 		}
-		// Walk ancestors up to root_id (or empty parent_id). Guard against cycles.
+		// Walk ancestors up to root_id, SHARED_VIRTUAL_ROOT_ID, or empty parent_id.
 		parts := make([dynamic]string, 0, 8, context.temp_allocator)
-		append(&parts, e.name)
+		self_name := shared_top_name[e.node_id] if e.parent_id == SHARED_VIRTUAL_ROOT_ID else e.name
+		append(&parts, self_name)
 		cur_parent := e.parent_id
 		valid := true
 		for depth := 0; depth < 64; depth += 1 {
 			if len(cur_parent) == 0 || cur_parent == root_id {
 				break
 			}
+			if cur_parent == SHARED_VIRTUAL_ROOT_ID {
+				append(&parts, SHARED_FOLDER_NAME)
+				break
+			}
 			pidx, found := by_id[cur_parent]
 			if !found {
-				// Ancestor was trashed or deleted: subtree is not active.
+				// Ancestor was trashed, deleted, or revoked: subtree is not active.
 				valid = false
 				break
 			}
 			pe := entries[pidx]
 			if len(pe.name) > 0 {
-				append(&parts, pe.name)
+				pname := shared_top_name[pe.node_id] if pe.parent_id == SHARED_VIRTUAL_ROOT_ID else pe.name
+				append(&parts, pname)
 			}
 			cur_parent = pe.parent_id
 		}
@@ -390,8 +466,8 @@ rebuild_remote_paths :: proc(entries: ^[dynamic]Remote_Entry, root_id: string, a
 
 upsert_agreed_entry :: proc(s: ^State_DB, e: Agreed_Entry) -> string {
 	stmt, err := sqlite.prepare(s.db, `
-		INSERT INTO agreed_tree (node_id, parent_id, path, name, is_folder, version_id, sha256, size, local_mtime_ns, local_inode, app, locked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO agreed_tree (node_id, parent_id, path, name, is_folder, version_id, sha256, size, local_mtime_ns, local_inode, app, locked, role, shared, shared_root_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET
 			parent_id = excluded.parent_id,
 			path = excluded.path,
@@ -403,7 +479,10 @@ upsert_agreed_entry :: proc(s: ^State_DB, e: Agreed_Entry) -> string {
 			local_mtime_ns = excluded.local_mtime_ns,
 			local_inode = excluded.local_inode,
 			app = excluded.app,
-			locked = excluded.locked;`)
+			locked = excluded.locked,
+			role = excluded.role,
+			shared = excluded.shared,
+			shared_root_id = excluded.shared_root_id;`)
 	if err != "" {
 		return err
 	}
@@ -420,6 +499,9 @@ upsert_agreed_entry :: proc(s: ^State_DB, e: Agreed_Entry) -> string {
 	sqlite.bind_i64(stmt, 10, i64(e.local_inode))
 	sqlite.bind_str(stmt, 11, e.app)
 	sqlite.bind_bool(stmt, 12, e.locked)
+	sqlite.bind_str(stmt, 13, e.role)
+	sqlite.bind_bool(stmt, 14, e.shared)
+	sqlite.bind_str(stmt, 15, e.shared_root_id)
 	if int(sqlite.step(stmt)) != sqlite.DONE {
 		return "upsert agreed_tree failed"
 	}
@@ -441,7 +523,7 @@ delete_agreed_entry :: proc(s: ^State_DB, node_id: string) -> string {
 
 load_agreed_tree :: proc(s: ^State_DB, allocator := context.allocator) -> (out: [dynamic]Agreed_Entry, err: string) {
 	out = make([dynamic]Agreed_Entry, allocator)
-	stmt, perr := sqlite.prepare(s.db, "SELECT node_id, parent_id, path, name, is_folder, version_id, sha256, size, local_mtime_ns, local_inode, app, locked FROM agreed_tree ORDER BY path ASC;")
+	stmt, perr := sqlite.prepare(s.db, "SELECT node_id, parent_id, path, name, is_folder, version_id, sha256, size, local_mtime_ns, local_inode, app, locked, role, shared, shared_root_id FROM agreed_tree ORDER BY path ASC;")
 	if perr != "" {
 		return out, perr
 	}
@@ -461,6 +543,9 @@ load_agreed_tree :: proc(s: ^State_DB, allocator := context.allocator) -> (out: 
 			local_inode    = u64(sqlite.col_i64(stmt, 9)),
 			app            = sqlite.col_str(stmt, 10, allocator),
 			locked         = sqlite.col_bool(stmt, 11),
+			role           = sqlite.col_str(stmt, 12, allocator),
+			shared         = sqlite.col_bool(stmt, 13),
+			shared_root_id = sqlite.col_str(stmt, 14, allocator),
 		})
 	}
 	return out, ""

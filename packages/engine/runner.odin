@@ -56,10 +56,15 @@ pull_remote :: proc(eng: ^Sync_Engine) -> string {
 		}
 
 		// Apply change events to remote_tree in SQLite.
+		needs_snapshot_refresh := false
 		for ev in res.changes {
 			switch ev.kind {
-			case "trash", "delete":
+			case "trash", "delete", "access_revoked":
 				_ = delete_remote_entry(&eng.state, ev.node_id)
+			case "share_update":
+				// Shared tree added, modified, or role changed: pull fresh snapshot
+				// so shared hierarchy and roles stay exact.
+				needs_snapshot_refresh = true
 			case "create", "update", "rename", "move", "restore":
 				if len(ev.node_id) > 0 {
 					_ = upsert_remote_entry(&eng.state, Remote_Entry{
@@ -76,6 +81,9 @@ pull_remote :: proc(eng: ^Sync_Engine) -> string {
 					})
 				}
 			}
+		}
+		if needs_snapshot_refresh {
+			return pull_full_snapshot(eng)
 		}
 
 		// Reconstruct all remote paths cleanly (handles folder moves/renames & trashed ancestors).
@@ -364,16 +372,19 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 				continue
 			}
 			_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
-				node_id   = act.node_id,
-				parent_id = act.parent_id,
-				path      = act.path,
-				name      = path_base(act.path),
-				is_folder = true,
+				node_id        = act.node_id,
+				parent_id      = act.parent_id,
+				path           = act.path,
+				name           = path_base(act.path),
+				is_folder      = true,
+				role           = act.role,
+				shared         = act.shared,
+				shared_root_id = act.shared_root_id,
 			})
 			stats.downloaded += 1
 
 		case .Download_File:
-			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256); dl_err != "" {
+			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256, act.role, act.shared, act.shared_root_id, act.read_only); dl_err != "" {
 				fmt.eprintf("sync error (download %s): %s\n", act.path, dl_err)
 				stats.errors += 1
 				continue
@@ -381,7 +392,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			stats.downloaded += 1
 
 		case .Write_Shortcut:
-			if sc_err := execute_write_shortcut(eng, act.node_id, act.parent_id, act.path, act.app); sc_err != "" {
+			if sc_err := execute_write_shortcut(eng, act.node_id, act.parent_id, act.path, act.app, act.role, act.shared, act.shared_root_id); sc_err != "" {
 				fmt.eprintf("sync error (shortcut %s): %s\n", act.path, sc_err)
 				stats.errors += 1
 				continue
@@ -411,6 +422,9 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 						local_inode    = ino,
 						app            = r.app,
 						locked         = r.locked,
+						role           = r.role,
+						shared         = r.shared,
+						shared_root_id = r.shared_root_id,
 					})
 					break
 				}
@@ -426,55 +440,102 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			_ = delete_agreed_entry(&eng.state, act.node_id)
 			stats.deleted_local += 1
 
+		case .Revoke_Local:
+			// Clean up revoked shared file/folder without touching the server.
+			// If the user had unsynced local edits (conflict_path != ""), move
+			// them out safely before removing the revoked path.
+			if len(act.conflict_path) > 0 && !act.is_folder {
+				if merr := move_local_entry(eng.cfg.sync_dir, act.path, act.conflict_path); merr != "" {
+					fmt.eprintf("sync error (rescue revoked %s -> %s): %s\n", act.path, act.conflict_path, merr)
+					stats.errors += 1
+					continue
+				}
+				rescued_full := os_join(eng.cfg.sync_dir, act.conflict_path, context.temp_allocator)
+				_ = os.chmod(rescued_full, os.perm_number(0o644))
+				_ = record_conflict(&eng.state, act.path, act.conflict_path, act.node_id, eng.cfg.today_date if len(eng.cfg.today_date) > 0 else today_iso_date(context.temp_allocator))
+				stats.conflicts_resolved += 1
+			} else if act.is_folder {
+				// Remove only if empty (children are removed first bottom-up),
+				// so any unexpected untracked file is never silently destroyed.
+				target := os_join(eng.cfg.sync_dir, act.path, context.temp_allocator)
+				if os.exists(target) {
+					_ = os.remove(target)
+				}
+			} else {
+				target := os_join(eng.cfg.sync_dir, act.path, context.temp_allocator)
+				if os.exists(target) {
+					_ = os.chmod(target, os.perm_number(0o644))
+				}
+				if derr := remove_local_entry(eng.cfg.sync_dir, act.path, false); derr != "" {
+					fmt.eprintf("sync error (revoke delete %s): %s\n", act.path, derr)
+					stats.errors += 1
+					continue
+				}
+			}
+			_ = delete_agreed_entry(&eng.state, act.node_id)
+			stats.deleted_local += 1
+
 		case .Resolve_Conflict:
 			// 1. Move local file to conflict_path so local bytes are NEVER lost.
 			if merr := move_local_entry(eng.cfg.sync_dir, act.path, act.conflict_path); merr != "" {
+				fmt.eprintf("sync error (conflict move %s -> %s): %s\n", act.path, act.conflict_path, merr)
 				stats.errors += 1
 				continue
+			}
+			if act.local_only_copy {
+				rescued_full := os_join(eng.cfg.sync_dir, act.conflict_path, context.temp_allocator)
+				_ = os.chmod(rescued_full, os.perm_number(0o644))
 			}
 			// 2. Download server version to original path.
-			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256); dl_err != "" {
+			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256, act.role, act.shared, act.shared_root_id, act.read_only); dl_err != "" {
 				// Restore original local file on download failure so nothing is misplaced.
 				_ = move_local_entry(eng.cfg.sync_dir, act.conflict_path, act.path)
+				fmt.eprintf("sync error (conflict download %s): %s\n", act.path, dl_err)
 				stats.errors += 1
 				continue
 			}
-			// 3. Upload conflict copy as a new file on the server so both versions exist everywhere.
-			conflict_full := os_join(eng.cfg.sync_dir, act.conflict_path, context.temp_allocator)
-			csum, cherr := sha256_file(conflict_full, context.temp_allocator)
-			csz, cmtime, cino, _ := stat_local_file(eng.cfg.sync_dir, act.conflict_path)
-			if cherr == "" {
-				up := eng.transport.upload_new(eng.transport.ctx, act.conflict_path, conflict_full, csum, csz)
-				if up.ok {
-					_ = upsert_remote_entry(&eng.state, Remote_Entry{
-						node_id    = up.node_id,
-						parent_id  = up.parent_id,
-						path       = act.conflict_path,
-						name       = path_base(act.conflict_path),
-						is_folder  = false,
-						version_id = up.version_id,
-						sha256     = up.sha256 if len(up.sha256) > 0 else csum,
-						size       = csz,
-						modified   = up.modified,
-					})
-					_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
-						node_id        = up.node_id,
-						parent_id      = up.parent_id,
-						path           = act.conflict_path,
-						name           = path_base(act.conflict_path),
-						is_folder      = false,
-						version_id     = up.version_id,
-						sha256         = up.sha256 if len(up.sha256) > 0 else csum,
-						size           = csz,
-						local_mtime_ns = cmtime,
-						local_inode    = cino,
-					})
+			// 3. Upload conflict copy as a new file on the server (unless local-only for read-only/shared files).
+			if !act.local_only_copy {
+				conflict_full := os_join(eng.cfg.sync_dir, act.conflict_path, context.temp_allocator)
+				csum, cherr := sha256_file(conflict_full, context.temp_allocator)
+				csz, cmtime, cino, _ := stat_local_file(eng.cfg.sync_dir, act.conflict_path)
+				if cherr == "" {
+					up := eng.transport.upload_new(eng.transport.ctx, act.conflict_path, conflict_full, csum, csz)
+					if up.ok {
+						_ = upsert_remote_entry(&eng.state, Remote_Entry{
+							node_id    = up.node_id,
+							parent_id  = up.parent_id,
+							path       = act.conflict_path,
+							name       = path_base(act.conflict_path),
+							is_folder  = false,
+							version_id = up.version_id,
+							sha256     = up.sha256 if len(up.sha256) > 0 else csum,
+							size       = csz,
+							modified   = up.modified,
+						})
+						_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
+							node_id        = up.node_id,
+							parent_id      = up.parent_id,
+							path           = act.conflict_path,
+							name           = path_base(act.conflict_path),
+							is_folder      = false,
+							version_id     = up.version_id,
+							sha256         = up.sha256 if len(up.sha256) > 0 else csum,
+							size           = csz,
+							local_mtime_ns = cmtime,
+							local_inode    = cino,
+						})
+					}
 				}
 			}
 			_ = record_conflict(&eng.state, act.path, act.conflict_path, act.node_id, eng.cfg.today_date if len(eng.cfg.today_date) > 0 else today_iso_date(context.temp_allocator))
 			stats.conflicts_resolved += 1
 
 		case .Mark_Agreed:
+			if act.read_only && !act.is_folder {
+				full := os_join(eng.cfg.sync_dir, act.path, context.temp_allocator)
+				_ = os.chmod(full, os.perm_number(0o444))
+			}
 			sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, act.path)
 			_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
 				node_id        = act.node_id,
@@ -487,6 +548,9 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 				size           = sz,
 				local_mtime_ns = mtime,
 				local_inode    = ino,
+				role           = act.role,
+				shared         = act.shared,
+				shared_root_id = act.shared_root_id,
 			})
 		}
 	}
@@ -496,7 +560,14 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 }
 
 @(private = "file")
-execute_download :: proc(eng: ^Sync_Engine, node_id, parent_id, rel_path, version_id, expected_sha256: string) -> string {
+execute_download :: proc(
+	eng: ^Sync_Engine,
+	node_id, parent_id, rel_path, version_id, expected_sha256: string,
+	role := "",
+	shared := false,
+	shared_root_id := "",
+	read_only := false,
+) -> string {
 	full_dest := os_join(eng.cfg.sync_dir, rel_path, context.temp_allocator)
 	dir := filepath.dir(full_dest)
 	if !os.exists(dir) {
@@ -530,6 +601,9 @@ execute_download :: proc(eng: ^Sync_Engine, node_id, parent_id, rel_path, versio
 		_ = os.remove(tmp)
 		return fmt.tprintf("rename temp: %v", rerr)
 	}
+	if read_only {
+		_ = os.chmod(full_dest, os.perm_number(0o444))
+	}
 	sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, rel_path)
 	_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
 		node_id        = node_id,
@@ -542,12 +616,21 @@ execute_download :: proc(eng: ^Sync_Engine, node_id, parent_id, rel_path, versio
 		size           = sz,
 		local_mtime_ns = mtime,
 		local_inode    = ino,
+		role           = role,
+		shared         = shared,
+		shared_root_id = shared_root_id,
 	})
 	return ""
 }
 
 @(private = "file")
-execute_write_shortcut :: proc(eng: ^Sync_Engine, node_id, parent_id, rel_path, app: string) -> string {
+execute_write_shortcut :: proc(
+	eng: ^Sync_Engine,
+	node_id, parent_id, rel_path, app: string,
+	role := "",
+	shared := false,
+	shared_root_id := "",
+) -> string {
 	body := shortcut_file_contents(eng.cfg.drive_origin, node_id, app, context.temp_allocator)
 	data := transmute([]byte)body
 	if werr := write_file_atomic(eng.cfg.sync_dir, rel_path, data); werr != "" {
@@ -568,6 +651,9 @@ execute_write_shortcut :: proc(eng: ^Sync_Engine, node_id, parent_id, rel_path, 
 		local_mtime_ns = mtime,
 		local_inode    = ino,
 		app            = app,
+		role           = role,
+		shared         = shared,
+		shared_root_id = shared_root_id,
 	})
 	return ""
 }

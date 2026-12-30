@@ -95,9 +95,9 @@ fetch_snapshot :: proc(c: ^Client, allocator := context.allocator) -> engine.Sna
 	headers := []string{auth_header(c)}
 
 	for page_i := 0; page_i < 10000; page_i += 1 {
-		suffix := "/api/sync/snapshot?limit=500"
+		suffix := "/api/sync/snapshot?limit=500&include_shared=1"
 		if len(page_token) > 0 {
-			suffix = fmt.tprintf("/api/sync/snapshot?limit=500&page_token=%s", url_encode_component(page_token, context.temp_allocator))
+			suffix = fmt.tprintf("/api/sync/snapshot?limit=500&include_shared=1&page_token=%s", url_encode_component(page_token, context.temp_allocator))
 		}
 		res := httpclient.get(api_url(c, suffix), headers, 30, context.temp_allocator, 16 * 1024 * 1024)
 		if res.err != "" {
@@ -119,16 +119,20 @@ fetch_snapshot :: proc(c: ^Client, allocator := context.allocator) -> engine.Sna
 		}
 		for item in page.items {
 			append(&out.entries, engine.Remote_Entry{
-				node_id    = strings.clone(item.node_id, allocator),
-				parent_id  = strings.clone(item.parent_id, allocator),
-				name       = strings.clone(item.name, allocator),
-				is_folder  = item.folder,
-				version_id = strings.clone(item.version_id, allocator),
-				sha256     = strings.clone(item.sha256, allocator),
-				size       = item.size,
-				modified   = strings.clone(item.modified, allocator),
-				app        = strings.clone(item.app, allocator),
-				locked     = item.locked,
+				node_id        = strings.clone(item.node_id, allocator),
+				parent_id      = strings.clone(item.parent_id, allocator),
+				name           = strings.clone(item.name, allocator),
+				is_folder      = item.folder,
+				version_id     = strings.clone(item.version_id, allocator),
+				sha256         = strings.clone(item.sha256, allocator),
+				size           = item.size,
+				modified       = strings.clone(item.modified, allocator),
+				app            = strings.clone(item.app, allocator),
+				locked         = item.locked,
+				role           = strings.clone(item.role, allocator),
+				shared         = item.shared,
+				shared_root_id = strings.clone(item.shared_root_id, allocator),
+				owner_email    = strings.clone(item.owner_email, allocator),
 			})
 		}
 		if !page.has_more || len(page.next_page_token) == 0 {

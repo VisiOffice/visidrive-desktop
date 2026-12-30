@@ -11,6 +11,10 @@ package engine
 // never local clocks, so renames are told apart from delete+create and real
 // conflicts are never silently lost.
 
+SHARED_FOLDER_NAME     :: "Shared with me"
+SHARED_VIRTUAL_ROOT_ID :: "shared"
+RECOVERED_FOLDER_NAME  :: "Recovered local copies"
+
 Local_Entry :: struct {
 	path:      string, // relative POSIX path (no leading or trailing slash, e.g. "Docs/report.pdf" or "Docs")
 	name:      string,
@@ -23,18 +27,22 @@ Local_Entry :: struct {
 }
 
 Remote_Entry :: struct {
-	node_id:     string,
-	parent_id:   string,
-	path:        string, // reconstructed relative POSIX path (no trailing slash)
-	name:        string,
-	is_folder:   bool,
-	version_id:  string,
-	sha256:      string,
-	size:        i64,
-	modified:    string,
-	app:         string, // "grid", "write", "deck", "sign", or ""
-	locked:      bool,
-	scan_status: string, // "clean" or "too_large"
+	node_id:        string,
+	parent_id:      string,
+	path:           string, // reconstructed relative POSIX path (no trailing slash)
+	name:           string,
+	is_folder:      bool,
+	version_id:     string,
+	sha256:         string,
+	size:           i64,
+	modified:       string,
+	app:            string, // "grid", "write", "deck", "sign", or ""
+	locked:         bool,
+	scan_status:    string, // "clean" or "too_large"
+	role:           string, // "", "viewer", "commenter", "editor"
+	shared:         bool,
+	shared_root_id: string,
+	owner_email:    string,
 }
 
 Agreed_Entry :: struct {
@@ -50,6 +58,9 @@ Agreed_Entry :: struct {
 	local_inode:    u64,
 	app:            string,
 	locked:         bool,
+	role:           string,
+	shared:         bool,
+	shared_root_id: string,
 }
 
 Conflict_Record :: struct {
@@ -71,6 +82,7 @@ Action_Kind :: enum {
 	Write_Shortcut,   // write read-only shortcut file for linked app item (.sheet/.vwrite/.visideck)
 	Local_Move,       // move/rename existing file or folder on disk
 	Local_Delete,     // remove local file/folder (only when content matches agreed)
+	Revoke_Local,     // remove revoked shared file/folder locally without trashing or bulk-delete prompt
 	Resolve_Conflict, // move local file to conflicted copy, upload it, download remote to original path
 	Mark_Agreed,      // both sides already match; record in agreed_tree without transfer
 }
@@ -81,7 +93,7 @@ Sync_Action :: struct {
 	parent_id:           string,
 	path:                string, // primary/target relative path
 	old_path:            string, // source path for moves
-	conflict_path:       string, // conflicted copy path for Resolve_Conflict
+	conflict_path:       string, // conflicted or rescued copy path
 	expected_version_id: string,
 	expected_parent_id:  string,
 	expected_name:       string,
@@ -91,6 +103,11 @@ Sync_Action :: struct {
 	size:                i64,
 	version_id:          string,
 	app:                 string,
+	role:                string,
+	shared:              bool,
+	shared_root_id:      string,
+	read_only:           bool,
+	local_only_copy:     bool,
 }
 
 Reconcile_Plan :: struct {
@@ -204,6 +221,8 @@ destroy_plan :: proc(plan: ^Reconcile_Plan) {
 		delete(a.sha256)
 		delete(a.version_id)
 		delete(a.app)
+		delete(a.role)
+		delete(a.shared_root_id)
 	}
 	delete(plan.actions)
 	delete(plan.bulk_delete_reason)
@@ -226,6 +245,9 @@ destroy_remote_entry :: proc(e: Remote_Entry) {
 	delete(e.modified)
 	delete(e.app)
 	delete(e.scan_status)
+	delete(e.role)
+	delete(e.shared_root_id)
+	delete(e.owner_email)
 }
 
 destroy_agreed_entry :: proc(e: Agreed_Entry) {
@@ -236,4 +258,6 @@ destroy_agreed_entry :: proc(e: Agreed_Entry) {
 	delete(e.version_id)
 	delete(e.sha256)
 	delete(e.app)
+	delete(e.role)
+	delete(e.shared_root_id)
 }

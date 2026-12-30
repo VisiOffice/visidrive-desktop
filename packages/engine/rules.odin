@@ -52,6 +52,30 @@ is_remote_linked_app :: proc(app: string) -> bool {
 	return app == "grid" || app == "write" || app == "deck"
 }
 
+// is_read_only_remote reports whether a remote file must stay read-only on disk
+// (VisiSign locked files, or shared items where the recipient is not an editor).
+is_read_only_remote :: proc(r: Remote_Entry) -> bool {
+	return r.locked || (r.shared && r.role != "editor")
+}
+
+is_under_shared_root :: proc(rel_path: string) -> bool {
+	return rel_path == SHARED_FOLDER_NAME || strings.has_prefix(rel_path, SHARED_FOLDER_NAME + "/")
+}
+
+// rescued_local_copy_path builds a safe path outside "Shared with me" so an
+// unsynced local edit on a revoked or read-only shared file is never lost.
+rescued_local_copy_path :: proc(
+	rel_path: string,
+	device_name: string,
+	date_str: string,
+	attempt: int = 0,
+	allocator := context.allocator,
+) -> string {
+	trimmed := strings.trim_prefix(rel_path, SHARED_FOLDER_NAME + "/")
+	cpath := conflict_copy_name(trimmed, device_name, date_str, attempt, context.temp_allocator)
+	return path_join(RECOVERED_FOLDER_NAME, cpath, allocator)
+}
+
 // Workbooks (.sheet), documents (.vwrite), and decks (.visideck) live in their
 // apps and appear as read-only shortcuts on disk.
 is_linked_app_file :: proc(name: string, app: string) -> bool {

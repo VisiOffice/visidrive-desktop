@@ -27,21 +27,26 @@ Device_Refresh_Response :: struct {
 }
 
 Snapshot_Item_JSON :: struct {
-	node_id:    string `json:"node_id"`,
-	parent_id:  string `json:"parent_id"`,
-	name:       string `json:"name"`,
-	folder:     bool   `json:"folder"`,
-	version_id: string `json:"version_id"`,
-	sha256:     string `json:"sha256"`,
-	size:       i64    `json:"size"`,
-	modified:   string `json:"modified"`,
-	app:        string `json:"app"`,
-	locked:     bool   `json:"locked"`,
+	node_id:        string `json:"node_id"`,
+	parent_id:      string `json:"parent_id"`,
+	name:           string `json:"name"`,
+	folder:         bool   `json:"folder"`,
+	version_id:     string `json:"version_id"`,
+	sha256:         string `json:"sha256"`,
+	size:           i64    `json:"size"`,
+	modified:       string `json:"modified"`,
+	app:            string `json:"app"`,
+	locked:         bool   `json:"locked"`,
+	role:           string `json:"role"`,
+	shared:         bool   `json:"shared"`,
+	shared_root_id: string `json:"shared_root_id"`,
+	owner_email:    string `json:"owner_email"`,
 }
 
 Snapshot_Page_JSON :: struct {
 	cursor:          i64                  `json:"cursor"`,
 	root_id:         string               `json:"root_id"`,
+	shared_root_id:  string               `json:"shared_root_id"`,
 	items:           []Snapshot_Item_JSON `json:"items"`,
 	next_page_token: string               `json:"next_page_token"`,
 	has_more:        bool                 `json:"has_more"`,

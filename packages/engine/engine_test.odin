@@ -234,3 +234,87 @@ test_linked_cloud_files_write_shortcuts_not_downloads :: proc(t: ^testing.T) {
 	defer destroy_plan(&plan2)
 	testing.expect_value(t, len(plan2.actions), 0)
 }
+
+@(test)
+test_shared_with_me_paths_readonly_and_revocation :: proc(t: ^testing.T) {
+	// 1. rebuild_remote_paths mounts shared items under "Shared with me/" and
+	//    disambiguates colliding top-level names from different owners.
+	entries := make([dynamic]Remote_Entry, 0, 4, context.temp_allocator)
+	append(&entries, Remote_Entry{node_id = "sh-dir", parent_id = SHARED_VIRTUAL_ROOT_ID, name = "Team", is_folder = true, role = "viewer", shared = true, shared_root_id = "sh-dir", owner_email = "alice@example.com"})
+	append(&entries, Remote_Entry{node_id = "sh-child", parent_id = "sh-dir", name = "Plan.pdf", is_folder = false, role = "viewer", shared = true, shared_root_id = "sh-dir", owner_email = "alice@example.com"})
+	append(&entries, Remote_Entry{node_id = "sh-a", parent_id = SHARED_VIRTUAL_ROOT_ID, name = "Budget.xlsx", is_folder = false, role = "viewer", shared = true, shared_root_id = "sh-a", owner_email = "alice@example.com"})
+	append(&entries, Remote_Entry{node_id = "sh-b", parent_id = SHARED_VIRTUAL_ROOT_ID, name = "Budget.xlsx", is_folder = false, role = "editor", shared = true, shared_root_id = "sh-b", owner_email = "bob@example.com"})
+
+	rebuild_remote_paths(&entries, "root-1", context.temp_allocator)
+	testing.expect_value(t, len(entries), 4)
+	by_id := make(map[string]string, 8, context.temp_allocator)
+	for e in entries {
+		by_id[e.node_id] = e.path
+	}
+	testing.expect_value(t, by_id["sh-dir"], "Shared with me/Team")
+	testing.expect_value(t, by_id["sh-child"], "Shared with me/Team/Plan.pdf")
+	testing.expect_value(t, by_id["sh-a"], "Shared with me/Budget (alice).xlsx")
+	testing.expect_value(t, by_id["sh-b"], "Shared with me/Budget (bob).xlsx")
+
+	// 2. Viewer local edit on a shared file rescues locally (never uploads to My Drive),
+	//    and untracked local files inside "Shared with me/" are never uploaded.
+	sum_orig := sha256_bytes(transmute([]byte)string("server-v1"), context.temp_allocator)
+	sum_edit := sha256_bytes(transmute([]byte)string("local-edit"), context.temp_allocator)
+	cfg := Engine_Config{
+		device_name           = "rdo",
+		today_date            = "2026-12-29",
+		bulk_delete_threshold = 2,
+		allow_bulk_delete     = false,
+	}
+	agreed := []Agreed_Entry{
+		{node_id = "sh-child", parent_id = "sh-dir", path = "Shared with me/Team/Plan.pdf", name = "Plan.pdf", version_id = "v1", sha256 = sum_orig, size = 9, role = "viewer", shared = true, shared_root_id = "sh-dir"},
+	}
+	remote := []Remote_Entry{
+		{node_id = "sh-child", parent_id = "sh-dir", path = "Shared with me/Team/Plan.pdf", name = "Plan.pdf", version_id = "v1", sha256 = sum_orig, size = 9, role = "viewer", shared = true, shared_root_id = "sh-dir"},
+	}
+	local := []Local_Entry{
+		{path = "Shared with me", name = "Shared with me", is_folder = true, stable = true},
+		{path = "Shared with me/Team/Plan.pdf", name = "Plan.pdf", sha256 = sum_edit, size = 10, stable = true},
+		{path = "Shared with me/rogue.txt", name = "rogue.txt", sha256 = sum_edit, size = 10, stable = true},
+	}
+	plan_edit := plan_reconcile(local, remote, agreed, cfg)
+	defer destroy_plan(&plan_edit)
+	testing.expect_value(t, len(plan_edit.actions), 1)
+	testing.expect_value(t, plan_edit.actions[0].kind, Action_Kind.Resolve_Conflict)
+	testing.expect(t, plan_edit.actions[0].local_only_copy)
+	testing.expect(t, plan_edit.actions[0].read_only)
+	testing.expect_value(t, plan_edit.actions[0].conflict_path, "Recovered local copies/Team/Plan (rdo conflicted copy 2026-12-29).pdf")
+
+	// 3. Revoking access (member.left / unshare) removes many shared files cleanly via
+	//    Revoke_Local without triggering bulk-delete pause or Remote_Trash, and rescues
+	//    locally edited shared files!
+	revoked_agreed := make([dynamic]Agreed_Entry, 0, 5, context.temp_allocator)
+	revoked_local := make([dynamic]Local_Entry, 0, 5, context.temp_allocator)
+	append(&revoked_agreed, Agreed_Entry{node_id = "sh-dir", parent_id = SHARED_VIRTUAL_ROOT_ID, path = "Shared with me/Team", name = "Team", is_folder = true, role = "viewer", shared = true, shared_root_id = "sh-dir"})
+	append(&revoked_local, Local_Entry{path = "Shared with me/Team", name = "Team", is_folder = true, stable = true})
+	for i in 0 ..< 4 {
+		nid := fmt.tprintf("sh-f%d", i)
+		p := fmt.tprintf("Shared with me/Team/f%d.txt", i)
+		n := fmt.tprintf("f%d.txt", i)
+		append(&revoked_agreed, Agreed_Entry{node_id = nid, parent_id = "sh-dir", path = p, name = n, version_id = "v1", sha256 = sum_orig, size = 9, role = "viewer", shared = true, shared_root_id = "sh-dir"})
+		// Mark f0 as locally modified; f1..f3 unchanged.
+		append(&revoked_local, Local_Entry{path = p, name = n, sha256 = sum_edit if i == 0 else sum_orig, size = 10 if i == 0 else 9, stable = true})
+	}
+	// Remote is now empty (access revoked): even though 5 items exceed threshold=2,
+	// bulk_delete_paused must stay false and all actions must be Revoke_Local!
+	plan_rev := plan_reconcile(revoked_local[:], nil, revoked_agreed[:], cfg)
+	defer destroy_plan(&plan_rev)
+	testing.expect(t, !plan_rev.bulk_delete_paused, "access revocation must never trigger bulk-delete pause")
+	testing.expect_value(t, len(plan_rev.actions), 5)
+	rescued_count := 0
+	for act in plan_rev.actions {
+		testing.expect_value(t, act.kind, Action_Kind.Revoke_Local)
+		if len(act.conflict_path) > 0 {
+			rescued_count += 1
+		}
+	}
+	testing.expect_value(t, rescued_count, 1)
+	// Bottom-up order: files revoked before parent folder "Shared with me/Team".
+	testing.expect_value(t, plan_rev.actions[4].path, "Shared with me/Team")
+	testing.expect(t, plan_rev.actions[4].is_folder)
+}

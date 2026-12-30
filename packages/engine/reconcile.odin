@@ -79,6 +79,17 @@ plan_reconcile :: proc(
 		return conflict_copy_name(orig, cfg.device_name, cfg.today_date, 1000, allocator)
 	}
 
+	pick_rescued_path :: proc(orig: string, cfg: Engine_Config, occupied: ^map[string]bool, allocator: runtime.Allocator) -> string {
+		for attempt := 0; attempt < 1000; attempt += 1 {
+			cand := rescued_local_copy_path(orig, cfg.device_name, cfg.today_date, attempt, context.temp_allocator)
+			if !(cand in occupied) {
+				occupied[cand] = true
+				return strings.clone(cand, allocator)
+			}
+		}
+		return rescued_local_copy_path(orig, cfg.device_name, cfg.today_date, 1000, allocator)
+	}
+
 	// Phase 0: Detect unambiguous local renames/moves of existing agreed files.
 	// An agreed file disappeared from a.path AND an untracked local file appeared
 	// at l.path (not in agreed_by_path and not in remote_by_path) with matching
@@ -100,7 +111,7 @@ plan_reconcile :: proc(
 
 	// Match disappeared agreed files against untracked local files.
 	for a in agreed_entries {
-		if a.is_folder || is_remote_linked_app(a.app) || a.locked {
+		if a.is_folder || a.shared || is_remote_linked_app(a.app) || a.locked {
 			continue
 		}
 		if a.path in local_by_path {
@@ -160,28 +171,37 @@ plan_reconcile :: proc(
 			if !r_exists {
 				if l_exists {
 					append(&plan.actions, Sync_Action{
-						kind      = .Local_Delete,
+						kind      = .Revoke_Local if a.shared else .Local_Delete,
 						node_id   = strings.clone(a.node_id, allocator),
 						path      = strings.clone(a.path, allocator),
 						is_folder = a.is_folder,
+						shared    = a.shared,
 					})
 				}
 			} else if !l_exists {
 				append(&plan.actions, Sync_Action{
-					kind      = .Write_Shortcut,
-					node_id   = strings.clone(r.node_id, allocator),
-					parent_id = strings.clone(r.parent_id, allocator),
-					path      = strings.clone(r.path, allocator),
-					app       = strings.clone(r.app, allocator),
+					kind           = .Write_Shortcut,
+					node_id        = strings.clone(r.node_id, allocator),
+					parent_id      = strings.clone(r.parent_id, allocator),
+					path           = strings.clone(r.path, allocator),
+					app            = strings.clone(r.app, allocator),
+					role           = strings.clone(r.role, allocator),
+					shared         = r.shared,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
+					read_only      = true,
 				})
 			} else if r.path != a.path {
 				append(&plan.actions, Sync_Action{
-					kind      = .Local_Move,
-					node_id   = strings.clone(r.node_id, allocator),
-					old_path  = strings.clone(a.path, allocator),
-					path      = strings.clone(r.path, allocator),
-					is_folder = r.is_folder,
-					app       = strings.clone(r.app, allocator),
+					kind           = .Local_Move,
+					node_id        = strings.clone(r.node_id, allocator),
+					old_path       = strings.clone(a.path, allocator),
+					path           = strings.clone(r.path, allocator),
+					is_folder      = r.is_folder,
+					app            = strings.clone(r.app, allocator),
+					role           = strings.clone(r.role, allocator),
+					shared         = r.shared,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
+					read_only      = true,
 				})
 			} else {
 				// Ensure the on-disk shortcut matches the canonical JSON payload
@@ -190,13 +210,153 @@ plan_reconcile :: proc(
 				expected_sum := sha256_bytes(transmute([]byte)expected_body, context.temp_allocator)
 				if l.sha256 != expected_sum {
 					append(&plan.actions, Sync_Action{
-						kind      = .Write_Shortcut,
-						node_id   = strings.clone(r.node_id, allocator),
-						parent_id = strings.clone(r.parent_id, allocator),
-						path      = strings.clone(r.path, allocator),
-						app       = strings.clone(r.app, allocator),
+						kind           = .Write_Shortcut,
+						node_id        = strings.clone(r.node_id, allocator),
+						parent_id      = strings.clone(r.parent_id, allocator),
+						path           = strings.clone(r.path, allocator),
+						app            = strings.clone(r.app, allocator),
+						role           = strings.clone(r.role, allocator),
+						shared         = r.shared,
+						shared_root_id = strings.clone(r.shared_root_id, allocator),
+						read_only      = true,
 					})
 				}
+			}
+			continue
+		}
+
+		// --- Case 1S: Shared with me items (server-authoritative, read-only on disk, clean revocation) ---
+		if a.shared || (r_exists && r.shared) {
+			if !r_exists {
+				// Access revoked (unshare, member.left, or owner trashed):
+				// remove unchanged local copy cleanly without bulk-delete pause or
+				// remote trash; rescue any locally modified bytes so nothing is lost.
+				if l_exists {
+					cpath := ""
+					if !a.is_folder && l.sha256 != a.sha256 {
+						cpath = pick_rescued_path(a.path, cfg, &occupied, allocator)
+					}
+					append(&plan.actions, Sync_Action{
+						kind          = .Revoke_Local,
+						node_id       = strings.clone(a.node_id, allocator),
+						path          = strings.clone(a.path, allocator),
+						conflict_path = cpath,
+						is_folder     = a.is_folder,
+						shared        = true,
+					})
+				}
+				continue
+			}
+
+			if a.is_folder {
+				if l_exists && r.path != a.path {
+					append(&plan.actions, Sync_Action{
+						kind           = .Local_Move,
+						node_id        = strings.clone(r.node_id, allocator),
+						old_path       = strings.clone(a.path, allocator),
+						path           = strings.clone(r.path, allocator),
+						is_folder      = true,
+						role           = strings.clone(r.role, allocator),
+						shared         = true,
+						shared_root_id = strings.clone(r.shared_root_id, allocator),
+					})
+				} else if !l_exists {
+					append(&plan.actions, Sync_Action{
+						kind           = .Local_Mkdir,
+						node_id        = strings.clone(r.node_id, allocator),
+						parent_id      = strings.clone(r.parent_id, allocator),
+						path           = strings.clone(r.path, allocator),
+						is_folder      = true,
+						role           = strings.clone(r.role, allocator),
+						shared         = true,
+						shared_root_id = strings.clone(r.shared_root_id, allocator),
+					})
+				}
+				continue
+			}
+
+			// Shared file still accessible on server.
+			ro := is_read_only_remote(r) || r.shared
+			if !l_exists {
+				// Never trash another user's shared file when removed locally -> re-download.
+				append(&plan.actions, Sync_Action{
+					kind           = .Download_File,
+					node_id        = strings.clone(r.node_id, allocator),
+					parent_id      = strings.clone(r.parent_id, allocator),
+					path           = strings.clone(r.path, allocator),
+					version_id     = strings.clone(r.version_id, allocator),
+					sha256         = strings.clone(r.sha256, allocator),
+					size           = r.size,
+					role           = strings.clone(r.role, allocator),
+					shared         = true,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
+					read_only      = ro,
+				})
+				continue
+			}
+			if !l.stable {
+				continue
+			}
+			local_changed := l.sha256 != a.sha256
+			remote_changed := r.version_id != a.version_id || r.sha256 != a.sha256 || r.path != a.path || r.role != a.role
+			if local_changed {
+				// Preserve local edit outside Shared with me (never upload to owner's drive as viewer)
+				// and restore server version on disk.
+				cpath := pick_rescued_path(r.path, cfg, &occupied, allocator)
+				append(&plan.actions, Sync_Action{
+					kind            = .Resolve_Conflict,
+					node_id         = strings.clone(r.node_id, allocator),
+					parent_id       = strings.clone(r.parent_id, allocator),
+					path            = strings.clone(r.path, allocator),
+					conflict_path   = cpath,
+					version_id      = strings.clone(r.version_id, allocator),
+					sha256          = strings.clone(r.sha256, allocator),
+					size            = r.size,
+					role            = strings.clone(r.role, allocator),
+					shared          = true,
+					shared_root_id  = strings.clone(r.shared_root_id, allocator),
+					read_only       = ro,
+					local_only_copy = true,
+				})
+			} else if r.path != a.path {
+				append(&plan.actions, Sync_Action{
+					kind           = .Local_Move,
+					node_id        = strings.clone(r.node_id, allocator),
+					old_path       = strings.clone(a.path, allocator),
+					path           = strings.clone(r.path, allocator),
+					role           = strings.clone(r.role, allocator),
+					shared         = true,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
+					read_only      = ro,
+				})
+			} else if r.version_id != a.version_id || r.sha256 != a.sha256 {
+				append(&plan.actions, Sync_Action{
+					kind           = .Download_File,
+					node_id        = strings.clone(r.node_id, allocator),
+					parent_id      = strings.clone(r.parent_id, allocator),
+					path           = strings.clone(r.path, allocator),
+					version_id     = strings.clone(r.version_id, allocator),
+					sha256         = strings.clone(r.sha256, allocator),
+					size           = r.size,
+					role           = strings.clone(r.role, allocator),
+					shared         = true,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
+					read_only      = ro,
+				})
+			} else if remote_changed {
+				append(&plan.actions, Sync_Action{
+					kind           = .Mark_Agreed,
+					node_id        = strings.clone(r.node_id, allocator),
+					parent_id      = strings.clone(r.parent_id, allocator),
+					path           = strings.clone(r.path, allocator),
+					version_id     = strings.clone(r.version_id, allocator),
+					sha256         = strings.clone(r.sha256, allocator),
+					size           = r.size,
+					role           = strings.clone(r.role, allocator),
+					shared         = true,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
+					read_only      = ro,
+				})
 			}
 			continue
 		}
@@ -485,20 +645,26 @@ plan_reconcile :: proc(
 				consumed_local_paths[r.path] = true
 				if l.is_folder {
 					append(&plan.actions, Sync_Action{
-						kind      = .Mark_Agreed,
-						node_id   = strings.clone(r.node_id, allocator),
-						parent_id = strings.clone(r.parent_id, allocator),
-						path      = strings.clone(r.path, allocator),
-						is_folder = true,
+						kind           = .Mark_Agreed,
+						node_id        = strings.clone(r.node_id, allocator),
+						parent_id      = strings.clone(r.parent_id, allocator),
+						path           = strings.clone(r.path, allocator),
+						is_folder      = true,
+						role           = strings.clone(r.role, allocator),
+						shared         = r.shared,
+						shared_root_id = strings.clone(r.shared_root_id, allocator),
 					})
 				}
 			} else {
 				append(&plan.actions, Sync_Action{
-					kind      = .Local_Mkdir,
-					node_id   = strings.clone(r.node_id, allocator),
-					parent_id = strings.clone(r.parent_id, allocator),
-					path      = strings.clone(r.path, allocator),
-					is_folder = true,
+					kind           = .Local_Mkdir,
+					node_id        = strings.clone(r.node_id, allocator),
+					parent_id      = strings.clone(r.parent_id, allocator),
+					path           = strings.clone(r.path, allocator),
+					is_folder      = true,
+					role           = strings.clone(r.role, allocator),
+					shared         = r.shared,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
 				})
 			}
 			continue
@@ -509,15 +675,20 @@ plan_reconcile :: proc(
 		if is_remote_linked_app(r.app) {
 			consumed_local_paths[r.path] = true
 			append(&plan.actions, Sync_Action{
-				kind      = .Write_Shortcut,
-				node_id   = strings.clone(r.node_id, allocator),
-				parent_id = strings.clone(r.parent_id, allocator),
-				path      = strings.clone(r.path, allocator),
-				app       = strings.clone(r.app, allocator),
+				kind           = .Write_Shortcut,
+				node_id        = strings.clone(r.node_id, allocator),
+				parent_id      = strings.clone(r.parent_id, allocator),
+				path           = strings.clone(r.path, allocator),
+				app            = strings.clone(r.app, allocator),
+				role           = strings.clone(r.role, allocator),
+				shared         = r.shared,
+				shared_root_id = strings.clone(r.shared_root_id, allocator),
+				read_only      = true,
 			})
 			continue
 		}
 
+		ro := is_read_only_remote(r) || r.shared
 		if l, ok := local_by_path[r.path]; ok && !(r.path in consumed_local_paths) {
 			consumed_local_paths[r.path] = true
 			if !l.stable {
@@ -526,43 +697,57 @@ plan_reconcile :: proc(
 			if !l.is_folder && l.sha256 == r.sha256 {
 				// Both sides independently created identical content!
 				append(&plan.actions, Sync_Action{
-					kind       = .Mark_Agreed,
-					node_id    = strings.clone(r.node_id, allocator),
-					parent_id  = strings.clone(r.parent_id, allocator),
-					path       = strings.clone(r.path, allocator),
-					version_id = strings.clone(r.version_id, allocator),
-					sha256     = strings.clone(r.sha256, allocator),
-					size       = r.size,
+					kind           = .Mark_Agreed,
+					node_id        = strings.clone(r.node_id, allocator),
+					parent_id      = strings.clone(r.parent_id, allocator),
+					path           = strings.clone(r.path, allocator),
+					version_id     = strings.clone(r.version_id, allocator),
+					sha256         = strings.clone(r.sha256, allocator),
+					size           = r.size,
+					role           = strings.clone(r.role, allocator),
+					shared         = r.shared,
+					shared_root_id = strings.clone(r.shared_root_id, allocator),
+					read_only      = ro,
 				})
 			} else if !l.is_folder {
 				// Both sides created different content at the same path -> conflict copy!
-				cpath := pick_conflict_path(r.path, cfg, &occupied, allocator)
+				cpath := pick_rescued_path(r.path, cfg, &occupied, allocator) if r.shared else pick_conflict_path(r.path, cfg, &occupied, allocator)
 				append(&plan.actions, Sync_Action{
-					kind          = .Resolve_Conflict,
-					node_id       = strings.clone(r.node_id, allocator),
-					path          = strings.clone(r.path, allocator),
-					conflict_path = cpath,
-					version_id    = strings.clone(r.version_id, allocator),
-					sha256        = strings.clone(r.sha256, allocator),
-					size          = r.size,
+					kind            = .Resolve_Conflict,
+					node_id         = strings.clone(r.node_id, allocator),
+					parent_id       = strings.clone(r.parent_id, allocator),
+					path            = strings.clone(r.path, allocator),
+					conflict_path   = cpath,
+					version_id      = strings.clone(r.version_id, allocator),
+					sha256          = strings.clone(r.sha256, allocator),
+					size            = r.size,
+					role            = strings.clone(r.role, allocator),
+					shared          = r.shared,
+					shared_root_id  = strings.clone(r.shared_root_id, allocator),
+					read_only       = ro,
+					local_only_copy = r.shared,
 				})
 			}
 		} else {
 			append(&plan.actions, Sync_Action{
-				kind       = .Download_File,
-				node_id    = strings.clone(r.node_id, allocator),
-				parent_id  = strings.clone(r.parent_id, allocator),
-				path       = strings.clone(r.path, allocator),
-				version_id = strings.clone(r.version_id, allocator),
-				sha256     = strings.clone(r.sha256, allocator),
-				size       = r.size,
+				kind           = .Download_File,
+				node_id        = strings.clone(r.node_id, allocator),
+				parent_id      = strings.clone(r.parent_id, allocator),
+				path           = strings.clone(r.path, allocator),
+				version_id     = strings.clone(r.version_id, allocator),
+				sha256         = strings.clone(r.sha256, allocator),
+				size           = r.size,
+				role           = strings.clone(r.role, allocator),
+				shared         = r.shared,
+				shared_root_id = strings.clone(r.shared_root_id, allocator),
+				read_only      = ro,
 			})
 		}
 	}
 
 	// Phase 3: Handle local entries not in agreed_tree and not matched above (new local files/folders).
 	for l in local_entries {
-		if is_ignored_path(l.path) || (l.path in consumed_local_paths) {
+		if is_ignored_path(l.path) || (l.path in consumed_local_paths) || is_under_shared_root(l.path) {
 			continue
 		}
 		if l.is_folder {
@@ -642,7 +827,7 @@ plan_reconcile :: proc(
 			return 2
 		case .Upload_New, .Upload_Update, .Download_File, .Write_Shortcut, .Resolve_Conflict, .Mark_Agreed:
 			return 3
-		case .Local_Delete, .Remote_Trash:
+		case .Local_Delete, .Revoke_Local, .Remote_Trash:
 			return 4
 		}
 		return 5
