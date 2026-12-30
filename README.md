@@ -35,6 +35,18 @@ This runs all unit tests (`sqlite`, `engine` + 25-seed deterministic simulation,
 
 ## Install on Linux / Omarchy
 
+### From GitHub Release (prebuilt, no toolchain required)
+
+```bash
+tmpdir=$(mktemp -d)
+gh release download --repo VisiOffice/visidrive-desktop -p 'visidrive-linux-x86_64.tar.gz' -D "$tmpdir"
+tar -xzf "$tmpdir/visidrive-linux-x86_64.tar.gz" -C "$tmpdir"
+"$tmpdir/visidrive-linux-x86_64/install.sh"
+rm -rf "$tmpdir"
+```
+
+### From source
+
 ```bash
 ./scripts/install-linux.sh
 ```

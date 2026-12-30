@@ -1,5 +1,6 @@
 .tools/
 build/
+dist/
 *.db
 *.db-wal
 *.db-shm
