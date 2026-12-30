@@ -508,9 +508,15 @@ build_settings_tab :: proc(app: ^Desktop_App, snap: rt.Daemon_Snapshot, r: dagda
 	y += info_h + 12
 
 	// Behavior toggles
-	controls.toggle_switch(&app.ui, {id = ID_TOGGLE_CLOSE_TRAY, role = "settings.close_to_tray"}, {r.x, y, r.width, 32}, "Keep running in system tray when closed", app.prefs.close_to_tray)
-	y += 36
-	controls.toggle_switch(&app.ui, {id = ID_TOGGLE_START_MIN, role = "settings.start_minimized"}, {r.x, y, r.width, 32}, "Start minimized to tray", app.prefs.start_minimized)
+	when ODIN_OS == .Darwin {
+		controls.toggle_switch(&app.ui, {id = ID_TOGGLE_CLOSE_TRAY, role = "settings.close_to_tray"}, {r.x, y, r.width, 32}, "Keep running in menu bar when closed", app.prefs.close_to_tray)
+		y += 36
+		controls.toggle_switch(&app.ui, {id = ID_TOGGLE_START_MIN, role = "settings.start_minimized"}, {r.x, y, r.width, 32}, "Start minimized to menu bar", app.prefs.start_minimized)
+	} else {
+		controls.toggle_switch(&app.ui, {id = ID_TOGGLE_CLOSE_TRAY, role = "settings.close_to_tray"}, {r.x, y, r.width, 32}, "Keep running in system tray when closed", app.prefs.close_to_tray)
+		y += 36
+		controls.toggle_switch(&app.ui, {id = ID_TOGGLE_START_MIN, role = "settings.start_minimized"}, {r.x, y, r.width, 32}, "Start minimized to tray", app.prefs.start_minimized)
+	}
 	y += 36
 
 	when ODIN_OS == .Windows {
@@ -920,6 +926,24 @@ on_second_instance :: proc(user_data: rawptr, args: []string) -> bool {
 }
 
 @(private = "file")
+on_file_drop :: proc(user_data: rawptr, ev: sdlhost.File_Drop_Event) -> bool {
+	app := (^Desktop_App)(user_data)
+	defer free_all(context.temp_allocator)
+	opened := false
+	for p in ev.paths {
+		if url, ok := rt.resolve_open_url(p, context.temp_allocator); ok {
+			_ = open_browser_for_login(url)
+			opened = true
+		}
+	}
+	if opened {
+		set_notice(app, "Opened in VisiOffice Drive.")
+		return true
+	}
+	return false
+}
+
+@(private = "file")
 on_notification :: proc(user_data: rawptr, ev: sdlhost.Notification_Event) -> bool {
 	app := (^Desktop_App)(user_data)
 	if ev.id == "visidrive.conflict" {
@@ -1054,6 +1078,7 @@ main :: proc() {
 		on_ready            = on_ready,
 		on_present          = on_present,
 		on_second_instance  = on_second_instance,
+		on_file_drop        = on_file_drop,
 		on_notification     = on_notification,
 		rebuild_handle      = &handle_storage,
 		tray                = &app.tray,

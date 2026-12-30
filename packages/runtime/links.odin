@@ -62,7 +62,13 @@ path_relative_to_sync_dir :: proc(input_path: string, sync_dir: string, allocato
 	abs_sync_norm = strings.trim_right(abs_sync_norm, "/")
 
 	cand_abs := trimmed
-	if !filepath.is_abs(trimmed) {
+	if filepath.is_abs(trimmed) {
+		if a, aerr := filepath.abs(trimmed, context.temp_allocator); aerr == nil && len(a) > 0 {
+			cand_abs = a
+		} else if c, cerr := filepath.clean(trimmed, context.temp_allocator); cerr == nil && len(c) > 0 {
+			cand_abs = c
+		}
+	} else {
 		// If it exists relative to cwd, resolve relative to cwd; otherwise treat
 		// as Drive-relative inside sync_dir.
 		if os.exists(trimmed) {
@@ -79,7 +85,7 @@ path_relative_to_sync_dir :: proc(input_path: string, sync_dir: string, allocato
 	cand_norm = strings.trim_right(cand_norm, "/")
 	prefix := fmt.tprintf("%s/", abs_sync_norm)
 
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Windows || ODIN_OS == .Darwin {
 		if len(cand_norm) >= len(prefix) && strings.equal_fold(cand_norm[:len(prefix)], prefix) {
 			rel_part := engine.normalize_rel_path(cand_norm[len(prefix):], allocator)
 			return rel_part, strings.clone(cand_abs, allocator)
