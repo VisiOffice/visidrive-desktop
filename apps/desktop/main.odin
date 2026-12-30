@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -387,11 +388,12 @@ build_signed_out_view :: proc(
 
 	controls.label(&app.ui, {id = ID_SIGNIN_TITLE, role = "signin.title"}, {ix, iy, iw, 28}, "Welcome to VisiDrive", .Title)
 	iy += 36
+	sync_desc := ui_keep_text(&app.ui, fmt.tprintf("Keep %s synced with VisiOffice Drive.", rt.default_sync_dir(context.temp_allocator)))
 	controls.label(
 		&app.ui,
 		{id = ID_SIGNIN_DESC, role = "signin.desc"},
 		{ix, iy, iw, 22},
-		"Keep ~/VisiDrive continuously synced with VisiOffice Drive.",
+		sync_desc,
 		.Body,
 	)
 	iy += 24
@@ -525,6 +527,83 @@ build_settings_tab :: proc(app: ^Desktop_App, snap: rt.Daemon_Snapshot, r: dagda
 }
 
 @(private = "file")
+resolve_desktop_exe_and_icon :: proc(allocator := context.temp_allocator) -> (exe_path: string, icon_path: string) {
+	if len(os.args) == 0 {
+		return "", ""
+	}
+	abs_exe, err := filepath.abs(os.args[0], allocator)
+	if err != nil {
+		abs_exe = strings.clone(os.args[0], allocator)
+	}
+	dir := filepath.dir(abs_exe)
+	cand_ico := engine.os_join(dir, "visidrive-desktop.ico", context.temp_allocator)
+	if os.exists(cand_ico) {
+		return abs_exe, strings.clone(cand_ico, allocator)
+	}
+	return abs_exe, ""
+}
+
+@(private = "file")
+is_shortcut_file_arg :: proc(arg: string) -> bool {
+	if len(arg) == 0 || strings.has_prefix(arg, "-") {
+		return false
+	}
+	lower := strings.to_lower(arg, context.temp_allocator)
+	return strings.has_suffix(lower, ".sheet") ||
+		strings.has_suffix(lower, ".vwrite") ||
+		strings.has_suffix(lower, ".visideck")
+}
+
+// handle_shell_action handles Windows Explorer double-clicks on .sheet/.vwrite/.visideck
+// files and right-click context menu verbs (--open, --share, --copy-link) without
+// launching or surfacing the main window.
+@(private = "file")
+handle_shell_action :: proc(args: []string) -> (handled: bool, exit_code: int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	action := ""
+	target := ""
+	if args[0] == "--open" && len(args) >= 2 {
+		action = "open"
+		target = args[1]
+	} else if args[0] == "--share" && len(args) >= 2 {
+		action = "share"
+		target = args[1]
+	} else if args[0] == "--copy-link" && len(args) >= 2 {
+		action = "copy-link"
+		target = args[1]
+	} else if is_shortcut_file_arg(args[0]) {
+		action = "open"
+		target = args[0]
+	} else {
+		return false, 0
+	}
+
+	switch action {
+	case "open":
+		if url, ok := rt.resolve_open_url(target, context.temp_allocator); ok {
+			_ = api.open_system_browser(url)
+			return true, 0
+		}
+		return true, 1
+	case "share":
+		if url, ok := rt.resolve_share_url(target, context.temp_allocator); ok {
+			_ = api.open_system_browser(url)
+			return true, 0
+		}
+		return true, 1
+	case "copy-link":
+		if url, ok := rt.resolve_item_link_url(target, context.temp_allocator); ok {
+			_ = rt.copy_to_clipboard(url)
+			return true, 0
+		}
+		return true, 1
+	}
+	return false, 0
+}
+
+@(private = "file")
 open_browser_for_login :: proc(url: string) -> bool {
 	if sdlhost.open_url(url) {
 		return true
@@ -577,6 +656,8 @@ login_worker_proc :: proc(raw: rawptr) {
 	if !os.exists(sync_dir) {
 		_ = os.make_directory_all(sync_dir)
 	}
+	exe_path, icon_path := resolve_desktop_exe_and_icon(context.temp_allocator)
+	rt.register_explorer_integration(sync_dir, exe_path, icon_path)
 
 	sync.mutex_lock(&app.login_mu)
 	app.signing_in = false
@@ -617,6 +698,7 @@ handle_signout :: proc(app: ^Desktop_App) {
 		_ = api.revoke_device(&c, creds.device_id)
 	}
 	rt.delete_credentials()
+	rt.unregister_explorer_integration()
 	rt.daemon_set_signed_out(&app.daemon)
 	set_notice(app, "")
 }
@@ -800,6 +882,9 @@ on_ready :: proc(user_data: rawptr, handle: sdlhost.Rebuild_Handle) {
 
 @(private = "file")
 on_second_instance :: proc(user_data: rawptr, args: []string) -> bool {
+	if handled, _ := handle_shell_action(args); handled {
+		return false
+	}
 	_ = sdlhost.show_window()
 	return true
 }
@@ -815,6 +900,10 @@ on_notification :: proc(user_data: rawptr, ev: sdlhost.Notification_Event) -> bo
 }
 
 main :: proc() {
+	if handled, exit_code := handle_shell_action(os.args[1:]); handled {
+		os.exit(exit_code)
+	}
+
 	opts, app_argv, ok := sdlhost.parse_cli_args_split(os.args[1:], context.allocator)
 	if !ok {
 		fmt.eprintln("usage: visidrive-desktop [dagda flags] [--minimized|--start-hidden] [--no-close-to-tray] [--no-single-instance] [--theme dark|light] [--no-daemon]")
@@ -896,6 +985,8 @@ main :: proc() {
 		rt.daemon_seed_demo(&app.daemon)
 	} else if !app.no_daemon && !app.persist_disabled {
 		if creds, signed_in := rt.load_credentials(context.temp_allocator); signed_in {
+			exe_path, icon_path := resolve_desktop_exe_and_icon(context.temp_allocator)
+			rt.register_explorer_integration(creds.sync_dir, exe_path, icon_path)
 			rt.daemon_start(&app.daemon, creds)
 		}
 	}

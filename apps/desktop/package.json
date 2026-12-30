@@ -1,0 +1,49 @@
+{
+  "id": "app.visioffice.visidrive",
+  "name": "VisiDrive",
+  "executable": "visidrive-desktop",
+  "version": "0.2.0",
+  "publisher": "VisiOffice",
+  "summary": "Keep your VisiOffice Drive folder synced on your desktop",
+  "icons": [
+    "../../packaging/windows/visidrive-256.png"
+  ],
+  "categories": [
+    "Utility",
+    "Network",
+    "FileTools"
+  ],
+  "opens_files": true,
+  "document_types": [
+    {
+      "name": "VisiGrid Workbook",
+      "mime": "application/vnd.visioffice.sheet",
+      "extensions": ["sheet"],
+      "uti": "app.visioffice.sheet"
+    },
+    {
+      "name": "VisiWrite Document",
+      "mime": "application/vnd.visioffice.vwrite",
+      "extensions": ["vwrite"],
+      "uti": "app.visioffice.vwrite"
+    },
+    {
+      "name": "VisiDeck Presentation",
+      "mime": "application/vnd.visioffice.visideck",
+      "extensions": ["visideck"],
+      "uti": "app.visioffice.visideck"
+    }
+  ],
+  "windows": {
+    "app_id": "{8F42B91C-3D7E-4A51-9C84-2E6B1F0A5D38}"
+  },
+  "macos": {
+    "minimum_system_version": "13.0",
+    "category": "public.app-category.productivity"
+  },
+  "linux": {
+    "fonts": [
+      "auto"
+    ]
+  }
+}

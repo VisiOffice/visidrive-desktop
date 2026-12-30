@@ -451,7 +451,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 					continue
 				}
 				rescued_full := os_join(eng.cfg.sync_dir, act.conflict_path, context.temp_allocator)
-				_ = os.chmod(rescued_full, os.perm_number(0o644))
+				set_file_read_only(rescued_full, false)
 				_ = record_conflict(&eng.state, act.path, act.conflict_path, act.node_id, eng.cfg.today_date if len(eng.cfg.today_date) > 0 else today_iso_date(context.temp_allocator))
 				stats.conflicts_resolved += 1
 			} else if act.is_folder {
@@ -464,7 +464,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			} else {
 				target := os_join(eng.cfg.sync_dir, act.path, context.temp_allocator)
 				if os.exists(target) {
-					_ = os.chmod(target, os.perm_number(0o644))
+					set_file_read_only(target, false)
 				}
 				if derr := remove_local_entry(eng.cfg.sync_dir, act.path, false); derr != "" {
 					fmt.eprintf("sync error (revoke delete %s): %s\n", act.path, derr)
@@ -484,7 +484,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			}
 			if act.local_only_copy {
 				rescued_full := os_join(eng.cfg.sync_dir, act.conflict_path, context.temp_allocator)
-				_ = os.chmod(rescued_full, os.perm_number(0o644))
+				set_file_read_only(rescued_full, false)
 			}
 			// 2. Download server version to original path.
 			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256, act.role, act.shared, act.shared_root_id, act.read_only); dl_err != "" {
@@ -534,7 +534,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 		case .Mark_Agreed:
 			if act.read_only && !act.is_folder {
 				full := os_join(eng.cfg.sync_dir, act.path, context.temp_allocator)
-				_ = os.chmod(full, os.perm_number(0o444))
+				set_file_read_only(full, true)
 			}
 			sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, act.path)
 			_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
@@ -597,12 +597,13 @@ execute_download :: proc(
 		_ = os.remove(tmp)
 		return fmt.tprintf("checksum mismatch on %s: got %s want %s", rel_path, actual_sha, expected_sha256)
 	}
+	prepare_path_for_replace(full_dest)
 	if rerr := os.rename(tmp, full_dest); rerr != nil {
 		_ = os.remove(tmp)
 		return fmt.tprintf("rename temp: %v", rerr)
 	}
 	if read_only {
-		_ = os.chmod(full_dest, os.perm_number(0o444))
+		set_file_read_only(full_dest, true)
 	}
 	sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, rel_path)
 	_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
@@ -637,7 +638,7 @@ execute_write_shortcut :: proc(
 		return werr
 	}
 	full_dest := os_join(eng.cfg.sync_dir, rel_path, context.temp_allocator)
-	_ = os.chmod(full_dest, os.perm_number(0o444))
+	set_file_read_only(full_dest, true)
 	sum := sha256_bytes(data, context.temp_allocator)
 	sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, rel_path)
 	_ = upsert_agreed_entry(&eng.state, Agreed_Entry{

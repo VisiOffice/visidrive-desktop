@@ -1,4 +1,5 @@
 #+build !linux
+#+build !windows
 package syncruntime
 
 import "core:time"

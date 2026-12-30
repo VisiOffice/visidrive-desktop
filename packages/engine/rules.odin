@@ -114,7 +114,8 @@ shortcut_file_contents :: proc(drive_origin, node_id, app: string, allocator := 
 
 // normalize_rel_path strips leading/trailing slashes and normalizes separators.
 normalize_rel_path :: proc(p: string, allocator := context.allocator) -> string {
-	s := strings.trim(p, "/")
+	slashed, _ := strings.replace_all(p, "\\", "/", context.temp_allocator)
+	s := strings.trim(slashed, "/")
 	return strings.clone(s, allocator)
 }
 

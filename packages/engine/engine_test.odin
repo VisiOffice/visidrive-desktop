@@ -318,3 +318,26 @@ test_shared_with_me_paths_readonly_and_revocation :: proc(t: ^testing.T) {
 	testing.expect_value(t, plan_rev.actions[4].path, "Shared with me/Team")
 	testing.expect(t, plan_rev.actions[4].is_folder)
 }
+
+@(test)
+test_windows_paths_and_readonly_replace :: proc(t: ^testing.T) {
+	testing.expect_value(t, normalize_rel_path("\\VisiGrid\\Q1\\Budget.sheet\\", context.temp_allocator), "VisiGrid/Q1/Budget.sheet")
+
+	tmp_dir, terr := os.make_directory_temp("", "visidrive-ro-test-*", context.temp_allocator)
+	testing.expect_value(t, terr, nil)
+	defer {
+		clear_read_only_recursive(tmp_dir)
+		_ = os.remove_all(tmp_dir)
+	}
+
+	// Write a file, mark read-only, then overwrite atomically and remove cleanly
+	// (critical on Windows where MoveFileExW/DeleteFileW fail on FILE_ATTRIBUTE_READONLY).
+	testing.expect_value(t, write_file_atomic(tmp_dir, "Shared with me/Budget.sheet", transmute([]byte)string("v1")), "")
+	full := os_join(tmp_dir, "Shared with me/Budget.sheet", context.temp_allocator)
+	set_file_read_only(full, true)
+
+	testing.expect_value(t, write_file_atomic(tmp_dir, "Shared with me/Budget.sheet", transmute([]byte)string("v2")), "")
+	set_file_read_only(full, true)
+	testing.expect_value(t, remove_local_entry(tmp_dir, "Shared with me", true), "")
+	testing.expect(t, !os.exists(full), "read-only tree should be removed cleanly")
+}

@@ -154,6 +154,7 @@ write_file_atomic :: proc(root_dir: string, rel_path: string, data: []byte) -> s
 		_ = os.remove(tmp)
 		return fmt.tprintf("write temp %s: %v", tmp, werr)
 	}
+	prepare_path_for_replace(full_dest)
 	if rerr := os.rename(tmp, full_dest); rerr != nil {
 		_ = os.remove(tmp)
 		return fmt.tprintf("rename %s -> %s: %v", tmp, full_dest, rerr)
@@ -172,6 +173,7 @@ move_local_entry :: proc(root_dir: string, old_rel, new_rel: string) -> string {
 			return fmt.tprintf("mkdir %s: %v", dst_dir, merr)
 		}
 	}
+	prepare_path_for_replace(dst)
 	if rerr := os.rename(src, dst); rerr != nil {
 		return fmt.tprintf("rename %s -> %s: %v", src, dst, rerr)
 	}
@@ -184,11 +186,13 @@ remove_local_entry :: proc(root_dir: string, rel_path: string, is_folder: bool) 
 		return ""
 	}
 	if is_folder {
+		clear_read_only_recursive(target)
 		if rerr := os.remove_all(target); rerr != nil {
 			return fmt.tprintf("remove_all %s: %v", target, rerr)
 		}
 		return ""
 	}
+	prepare_path_for_replace(target)
 	if rerr := os.remove(target); rerr != nil {
 		return fmt.tprintf("remove %s: %v", target, rerr)
 	}

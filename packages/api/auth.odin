@@ -6,7 +6,6 @@ import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
-import "core:os"
 import "core:strings"
 import "visidrive:httpclient"
 
@@ -245,22 +244,4 @@ revoke_device :: proc(c: ^Client, device_id: string) -> string {
 		return fmt.tprintf("revoke failed (%d): %s", res.status, strings.trim_space(res.body))
 	}
 	return ""
-}
-
-open_system_browser :: proc(url: string) -> bool {
-	when ODIN_OS == .Linux {
-		proc_desc := os.Process_Desc{
-			command = []string{"xdg-open", url},
-		}
-		_, err := os.process_start(proc_desc)
-		return err == nil
-	} else when ODIN_OS == .Darwin {
-		proc_desc := os.Process_Desc{
-			command = []string{"open", url},
-		}
-		_, err := os.process_start(proc_desc)
-		return err == nil
-	} else {
-		return false
-	}
 }
