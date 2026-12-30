@@ -63,7 +63,9 @@ path_relative_to_sync_dir :: proc(input_path: string, sync_dir: string, allocato
 
 	cand_abs := trimmed
 	if filepath.is_abs(trimmed) {
-		if c, cerr := filepath.clean(trimmed, context.temp_allocator); cerr == nil && len(c) > 0 {
+		if a, aerr := filepath.abs(trimmed, context.temp_allocator); aerr == nil && len(a) > 0 {
+			cand_abs = a
+		} else if c, cerr := filepath.clean(trimmed, context.temp_allocator); cerr == nil && len(c) > 0 {
 			cand_abs = c
 		}
 	} else {
