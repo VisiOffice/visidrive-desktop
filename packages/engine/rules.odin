@@ -45,16 +45,39 @@ is_ignored_path :: proc(rel_path: string) -> bool {
 	return false
 }
 
+// is_remote_linked_app reports whether a remote node is backed by a cloud app
+// (Grid, Write, Deck) rather than an S3 file object.
+is_remote_linked_app :: proc(app: string) -> bool {
+	return app == "grid" || app == "write" || app == "deck"
+}
+
 // Workbooks (.sheet), documents (.vwrite), and decks (.visideck) live in their
 // apps and appear as read-only shortcuts on disk.
 is_linked_app_file :: proc(name: string, app: string) -> bool {
-	if app == "grid" || app == "write" || app == "deck" {
+	if is_remote_linked_app(app) {
 		return true
 	}
 	lower := strings.to_lower(name, context.temp_allocator)
 	return strings.has_suffix(lower, ".sheet") ||
 		strings.has_suffix(lower, ".vwrite") ||
 		strings.has_suffix(lower, ".visideck")
+}
+
+// shortcut_file_contents returns the small JSON payload stored in read-only
+// shortcut files (.sheet, .vwrite, .visideck) on disk.
+shortcut_file_contents :: proc(drive_origin, node_id, app: string, allocator := context.allocator) -> string {
+	origin := strings.trim_right(strings.trim_space(drive_origin), "/")
+	if len(origin) == 0 {
+		origin = "https://drive.visioffice.app"
+	}
+	return fmt.aprintf(
+		"{\"url\":\"%s/?item=%s\",\"node_id\":\"%s\",\"app\":\"%s\"}\n",
+		origin,
+		node_id,
+		node_id,
+		app,
+		allocator = allocator,
+	)
 }
 
 // normalize_rel_path strips leading/trailing slashes and normalizes separators.

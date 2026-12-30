@@ -81,7 +81,7 @@ def read_state_db() -> tuple[bool, str, int, int]:
     conn = sqlite3.connect(uri, uri=True, timeout=0.5)
     try:
       cur = conn.cursor()
-      for key, val in cur.execute("SELECT key, value FROM meta WHERE key IN ('paused', 'bulk_delete_paused')"):
+      for key, val in cur.execute("SELECT key, value FROM sync_meta WHERE key IN ('paused', 'bulk_delete_paused')"):
         if key == "paused":
           paused = str(val) in ("1", "true", "yes")
         elif key == "bulk_delete_paused":

@@ -68,6 +68,7 @@ Action_Kind :: enum {
 	Remote_Trash,     // trash existing node by node_id with expected version_id
 	Local_Mkdir,      // create folder on disk
 	Download_File,    // download remote file atomically to disk
+	Write_Shortcut,   // write read-only shortcut file for linked app item (.sheet/.vwrite/.visideck)
 	Local_Move,       // move/rename existing file or folder on disk
 	Local_Delete,     // remove local file/folder (only when content matches agreed)
 	Resolve_Conflict, // move local file to conflicted copy, upload it, download remote to original path
@@ -89,6 +90,7 @@ Sync_Action :: struct {
 	sha256:              string,
 	size:                i64,
 	version_id:          string,
+	app:                 string,
 }
 
 Reconcile_Plan :: struct {
@@ -101,6 +103,7 @@ Reconcile_Plan :: struct {
 Engine_Config :: struct {
 	sync_dir:              string,
 	device_name:           string,
+	drive_origin:          string, // e.g. https://drive.visioffice.app
 	bulk_delete_threshold: int,    // default 500
 	allow_bulk_delete:     bool,   // user must explicitly approve bulk deletes
 	today_date:            string, // YYYY-MM-DD (used for deterministic conflict copy names)
@@ -200,6 +203,7 @@ destroy_plan :: proc(plan: ^Reconcile_Plan) {
 		delete(a.new_name)
 		delete(a.sha256)
 		delete(a.version_id)
+		delete(a.app)
 	}
 	delete(plan.actions)
 	delete(plan.bulk_delete_reason)

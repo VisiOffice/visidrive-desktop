@@ -213,6 +213,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			} else if res.conflict {
 				stats.had_conflict_retry = true
 			} else {
+				fmt.eprintf("sync error (mkdir %s): %s\n", act.path, res.err)
 				stats.errors += 1
 			}
 
@@ -248,6 +249,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			} else if res.conflict {
 				stats.had_conflict_retry = true
 			} else {
+				fmt.eprintf("sync error (upload %s): %s\n", act.path, res.err)
 				stats.errors += 1
 			}
 
@@ -283,6 +285,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			} else if res.conflict {
 				stats.had_conflict_retry = true
 			} else {
+				fmt.eprintf("sync error (update %s): %s\n", act.path, res.err)
 				stats.errors += 1
 			}
 
@@ -336,6 +339,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			} else if res.conflict {
 				stats.had_conflict_retry = true
 			} else {
+				fmt.eprintf("sync error (move %s): %s\n", act.path, res.err)
 				stats.errors += 1
 			}
 
@@ -348,12 +352,14 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 			} else if res.conflict {
 				stats.had_conflict_retry = true
 			} else {
+				fmt.eprintf("sync error (trash %s): %s\n", act.path, res.err)
 				stats.errors += 1
 			}
 
 		case .Local_Mkdir:
 			full := os_join(eng.cfg.sync_dir, act.path, context.temp_allocator)
 			if merr := os.make_directory_all(full); merr != nil {
+				fmt.eprintf("sync error (local mkdir %s): %v\n", act.path, merr)
 				stats.errors += 1
 				continue
 			}
@@ -368,6 +374,15 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 
 		case .Download_File:
 			if dl_err := execute_download(eng, act.node_id, act.parent_id, act.path, act.version_id, act.sha256); dl_err != "" {
+				fmt.eprintf("sync error (download %s): %s\n", act.path, dl_err)
+				stats.errors += 1
+				continue
+			}
+			stats.downloaded += 1
+
+		case .Write_Shortcut:
+			if sc_err := execute_write_shortcut(eng, act.node_id, act.parent_id, act.path, act.app); sc_err != "" {
+				fmt.eprintf("sync error (shortcut %s): %s\n", act.path, sc_err)
 				stats.errors += 1
 				continue
 			}
@@ -375,6 +390,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 
 		case .Local_Move:
 			if merr := move_local_entry(eng.cfg.sync_dir, act.old_path, act.path); merr != "" {
+				fmt.eprintf("sync error (local move %s -> %s): %s\n", act.old_path, act.path, merr)
 				stats.errors += 1
 				continue
 			}
@@ -393,6 +409,8 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 						size           = sz,
 						local_mtime_ns = mtime,
 						local_inode    = ino,
+						app            = r.app,
+						locked         = r.locked,
 					})
 					break
 				}
@@ -401,6 +419,7 @@ sync_once :: proc(eng: ^Sync_Engine, settle_window_ns: i64 = 0) -> (stats: Sync_
 
 		case .Local_Delete:
 			if derr := remove_local_entry(eng.cfg.sync_dir, act.path, act.is_folder); derr != "" {
+				fmt.eprintf("sync error (local delete %s): %s\n", act.path, derr)
 				stats.errors += 1
 				continue
 			}
@@ -523,6 +542,32 @@ execute_download :: proc(eng: ^Sync_Engine, node_id, parent_id, rel_path, versio
 		size           = sz,
 		local_mtime_ns = mtime,
 		local_inode    = ino,
+	})
+	return ""
+}
+
+@(private = "file")
+execute_write_shortcut :: proc(eng: ^Sync_Engine, node_id, parent_id, rel_path, app: string) -> string {
+	body := shortcut_file_contents(eng.cfg.drive_origin, node_id, app, context.temp_allocator)
+	data := transmute([]byte)body
+	if werr := write_file_atomic(eng.cfg.sync_dir, rel_path, data); werr != "" {
+		return werr
+	}
+	full_dest := os_join(eng.cfg.sync_dir, rel_path, context.temp_allocator)
+	_ = os.chmod(full_dest, os.perm_number(0o444))
+	sum := sha256_bytes(data, context.temp_allocator)
+	sz, mtime, ino, _ := stat_local_file(eng.cfg.sync_dir, rel_path)
+	_ = upsert_agreed_entry(&eng.state, Agreed_Entry{
+		node_id        = node_id,
+		parent_id      = parent_id,
+		path           = rel_path,
+		name           = path_base(rel_path),
+		is_folder      = false,
+		sha256         = sum,
+		size           = sz,
+		local_mtime_ns = mtime,
+		local_inode    = ino,
+		app            = app,
 	})
 	return ""
 }

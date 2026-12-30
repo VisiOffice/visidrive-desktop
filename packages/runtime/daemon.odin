@@ -439,6 +439,7 @@ daemon_worker_proc :: proc(raw: rawptr) {
 	cfg := engine.Engine_Config{
 		sync_dir              = creds.sync_dir,
 		device_name           = creds.device_name,
+		drive_origin          = creds.drive_origin,
 		bulk_delete_threshold = engine.DEFAULT_BULK_DELETE_THRESHOLD,
 		allow_bulk_delete     = allow_default,
 	}

@@ -100,7 +100,7 @@ plan_reconcile :: proc(
 
 	// Match disappeared agreed files against untracked local files.
 	for a in agreed_entries {
-		if a.is_folder || is_linked_app_file(a.name, a.app) || a.locked {
+		if a.is_folder || is_remote_linked_app(a.app) || a.locked {
 			continue
 		}
 		if a.path in local_by_path {
@@ -156,7 +156,7 @@ plan_reconcile :: proc(
 		}
 
 		// --- Case 1A: Linked shortcut files (.sheet/.vwrite/.visideck) are server-authoritative ---
-		if is_linked_app_file(a.name, a.app) {
+		if is_remote_linked_app(a.app) || (r_exists && is_remote_linked_app(r.app)) {
 			if !r_exists {
 				if l_exists {
 					append(&plan.actions, Sync_Action{
@@ -166,16 +166,23 @@ plan_reconcile :: proc(
 						is_folder = a.is_folder,
 					})
 				}
+			} else if !l_exists {
+				append(&plan.actions, Sync_Action{
+					kind      = .Write_Shortcut,
+					node_id   = strings.clone(r.node_id, allocator),
+					parent_id = strings.clone(r.parent_id, allocator),
+					path      = strings.clone(r.path, allocator),
+					app       = strings.clone(r.app, allocator),
+				})
 			} else if r.path != a.path {
-				if l_exists {
-					append(&plan.actions, Sync_Action{
-						kind      = .Local_Move,
-						node_id   = strings.clone(r.node_id, allocator),
-						old_path  = strings.clone(a.path, allocator),
-						path      = strings.clone(r.path, allocator),
-						is_folder = r.is_folder,
-					})
-				}
+				append(&plan.actions, Sync_Action{
+					kind      = .Local_Move,
+					node_id   = strings.clone(r.node_id, allocator),
+					old_path  = strings.clone(a.path, allocator),
+					path      = strings.clone(r.path, allocator),
+					is_folder = r.is_folder,
+					app       = strings.clone(r.app, allocator),
+				})
 			}
 			continue
 		}
@@ -483,6 +490,20 @@ plan_reconcile :: proc(
 			continue
 		}
 
+		// Linked cloud workbooks/documents/decks have no S3 file body: write
+		// a read-only shortcut file on disk instead of downloading.
+		if is_remote_linked_app(r.app) {
+			consumed_local_paths[r.path] = true
+			append(&plan.actions, Sync_Action{
+				kind      = .Write_Shortcut,
+				node_id   = strings.clone(r.node_id, allocator),
+				parent_id = strings.clone(r.parent_id, allocator),
+				path      = strings.clone(r.path, allocator),
+				app       = strings.clone(r.app, allocator),
+			})
+			continue
+		}
+
 		if l, ok := local_by_path[r.path]; ok && !(r.path in consumed_local_paths) {
 			consumed_local_paths[r.path] = true
 			if !l.stable {
@@ -605,7 +626,7 @@ plan_reconcile :: proc(
 			return 1
 		case .Local_Move, .Remote_Move:
 			return 2
-		case .Upload_New, .Upload_Update, .Download_File, .Resolve_Conflict, .Mark_Agreed:
+		case .Upload_New, .Upload_Update, .Download_File, .Write_Shortcut, .Resolve_Conflict, .Mark_Agreed:
 			return 3
 		case .Local_Delete, .Remote_Trash:
 			return 4

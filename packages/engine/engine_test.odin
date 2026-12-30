@@ -186,3 +186,50 @@ test_state_db_three_trees_and_atomic_write :: proc(t: ^testing.T) {
 	testing.expect_value(t, lerr, "")
 	testing.expect_value(t, len(loaded), 2)
 }
+
+@(test)
+test_linked_cloud_files_write_shortcuts_not_downloads :: proc(t: ^testing.T) {
+	cfg := Engine_Config{
+		device_name           = "rdo",
+		drive_origin          = "https://drive.visioffice.app",
+		today_date            = "2026-12-29",
+		bulk_delete_threshold = 500,
+	}
+
+	remote := []Remote_Entry{
+		{node_id = "n-sheet", parent_id = "root", path = "VisiGrid/Budget.sheet", name = "Budget.sheet", app = "grid"},
+		{node_id = "n-write", parent_id = "root", path = "VisiWrite/Notes.vwrite", name = "Notes.vwrite", app = "write"},
+		{node_id = "n-deck", parent_id = "root", path = "VisiDeck/Pitch.visideck", name = "Pitch.visideck", app = "deck"},
+		{node_id = "n-file", parent_id = "root", path = "Archive/Local.visideck", name = "Local.visideck", version_id = "v1", sha256 = sha256_bytes(transmute([]byte)string("deckbytes"), context.temp_allocator), size = 9},
+	}
+
+	plan := plan_reconcile(nil, remote, nil, cfg)
+	defer destroy_plan(&plan)
+	testing.expect_value(t, len(plan.actions), 4)
+
+	shortcut_count := 0
+	download_count := 0
+	for a in plan.actions {
+		if a.kind == .Write_Shortcut {
+			shortcut_count += 1
+		} else if a.kind == .Download_File {
+			download_count += 1
+			testing.expect_value(t, a.path, "Archive/Local.visideck")
+		}
+	}
+	testing.expect_value(t, shortcut_count, 3)
+	testing.expect_value(t, download_count, 1)
+
+	// Re-reconciling after shortcuts exist on disk and in agreed_tree produces 0 actions.
+	body := shortcut_file_contents(cfg.drive_origin, "n-sheet", "grid", context.temp_allocator)
+	sum := sha256_bytes(transmute([]byte)body, context.temp_allocator)
+	agreed := []Agreed_Entry{
+		{node_id = "n-sheet", parent_id = "root", path = "VisiGrid/Budget.sheet", name = "Budget.sheet", sha256 = sum, size = i64(len(body)), app = "grid"},
+	}
+	local := []Local_Entry{
+		{path = "VisiGrid/Budget.sheet", name = "Budget.sheet", sha256 = sum, size = i64(len(body)), stable = true},
+	}
+	plan2 := plan_reconcile(local, remote[:1], agreed, cfg)
+	defer destroy_plan(&plan2)
+	testing.expect_value(t, len(plan2.actions), 0)
+}
