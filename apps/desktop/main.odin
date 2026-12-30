@@ -11,6 +11,7 @@ import "dagda:dagda"
 import "dagda:dagda/controls"
 import "dagda:dagda/sdlhost"
 import "visidrive:api"
+import "visidrive:cloudfiles"
 import "visidrive:engine"
 import rt "visidrive:runtime"
 
@@ -81,6 +82,7 @@ ID_SETTINGS_SERVER_LBL   :: dagda.Object_Id(603)
 ID_TOGGLE_CLOSE_TRAY     :: dagda.Object_Id(610)
 ID_TOGGLE_START_MIN      :: dagda.Object_Id(611)
 ID_TOGGLE_AUTOSTART      :: dagda.Object_Id(612)
+ID_TOGGLE_ONLINE_ONLY    :: dagda.Object_Id(613)
 ID_OPEN_WEB_BTN          :: dagda.Object_Id(620)
 ID_REFRESH_TOKEN_BTN     :: dagda.Object_Id(621)
 ID_SIGNOUT_BTN           :: dagda.Object_Id(622)
@@ -511,6 +513,11 @@ build_settings_tab :: proc(app: ^Desktop_App, snap: rt.Daemon_Snapshot, r: dagda
 	controls.toggle_switch(&app.ui, {id = ID_TOGGLE_START_MIN, role = "settings.start_minimized"}, {r.x, y, r.width, 32}, "Start minimized to tray", app.prefs.start_minimized)
 	y += 36
 
+	when ODIN_OS == .Windows {
+		controls.toggle_switch(&app.ui, {id = ID_TOGGLE_ONLINE_ONLY, role = "settings.online_only"}, {r.x, y, r.width, 32}, "Online-only files (Files On-Demand)", app.prefs.online_only)
+		y += 36
+	}
+
 	login_state := sdlhost.launch_at_login({app_id = APP_ID, name = APP_TITLE})
 	if login_state != .Unavailable {
 		controls.toggle_switch(&app.ui, {id = ID_TOGGLE_AUTOSTART, role = "settings.autostart"}, {r.x, y, r.width, 32}, "Launch VisiDrive at login", login_state == .On)
@@ -573,6 +580,12 @@ handle_shell_action :: proc(args: []string) -> (handled: bool, exit_code: int) {
 	} else if args[0] == "--copy-link" && len(args) >= 2 {
 		action = "copy-link"
 		target = args[1]
+	} else if args[0] == "--pin" && len(args) >= 2 {
+		action = "pin"
+		target = args[1]
+	} else if args[0] == "--free-space" && len(args) >= 2 {
+		action = "free-space"
+		target = args[1]
 	} else if is_shortcut_file_arg(args[0]) {
 		action = "open"
 		target = args[0]
@@ -599,6 +612,10 @@ handle_shell_action :: proc(args: []string) -> (handled: bool, exit_code: int) {
 			return true, 0
 		}
 		return true, 1
+	case "pin":
+		return true, 0 if cloudfiles.pin_offline(target) == "" else 1
+	case "free-space":
+		return true, 0 if cloudfiles.free_up_space(target) == "" else 1
 	}
 	return false, 0
 }
@@ -698,6 +715,9 @@ handle_signout :: proc(app: ^Desktop_App) {
 		_ = api.revoke_device(&c, creds.device_id)
 	}
 	rt.delete_credentials()
+	if ok && len(creds.sync_dir) > 0 {
+		cloudfiles.provider_unregister(creds.sync_dir)
+	}
 	rt.unregister_explorer_integration()
 	rt.daemon_set_signed_out(&app.daemon)
 	set_notice(app, "")
@@ -789,6 +809,16 @@ on_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) 
 		case ID_TOGGLE_AUTOSTART:
 			args := []string{"--minimized"} if app.prefs.start_minimized else nil
 			_ = sdlhost.set_launch_at_login({app_id = APP_ID, name = APP_TITLE}, ev.checked, args)
+			return true
+		case ID_TOGGLE_ONLINE_ONLY:
+			app.prefs.online_only = ev.checked
+			if !app.persist_disabled {
+				_ = rt.save_prefs(app.prefs)
+				if creds, ok := rt.load_credentials(context.temp_allocator); ok && !app.no_daemon {
+					rt.daemon_start(&app.daemon, creds)
+				}
+			}
+			set_notice(app, "Online-only files enabled." if ev.checked else "Online-only files disabled (full sync).")
 			return true
 		}
 	case .Row_Selected:

@@ -16,14 +16,15 @@ SHARED_VIRTUAL_ROOT_ID :: "shared"
 RECOVERED_FOLDER_NAME  :: "Recovered local copies"
 
 Local_Entry :: struct {
-	path:      string, // relative POSIX path (no leading or trailing slash, e.g. "Docs/report.pdf" or "Docs")
-	name:      string,
-	is_folder: bool,
-	size:      i64,
-	mtime_ns:  i64,
-	inode:     u64,
-	sha256:    string, // lowercase 64-hex for files; empty for folders
-	stable:    bool,   // false while size/mtime is still changing on disk
+	path:       string, // relative POSIX path (no leading or trailing slash, e.g. "Docs/report.pdf" or "Docs")
+	name:       string,
+	is_folder:  bool,
+	size:       i64,
+	mtime_ns:   i64,
+	inode:      u64,
+	sha256:     string, // lowercase 64-hex for files; empty for folders
+	stable:     bool,   // false while size/mtime is still changing on disk
+	dehydrated: bool,   // true when Windows Cloud Files placeholder has no local data bytes yet
 }
 
 Remote_Entry :: struct {
@@ -102,6 +103,7 @@ Sync_Action :: struct {
 	sha256:              string,
 	size:                i64,
 	version_id:          string,
+	modified:            string,
 	app:                 string,
 	role:                string,
 	shared:              bool,
@@ -117,6 +119,18 @@ Reconcile_Plan :: struct {
 	pending_delete_count: int,
 }
 
+// Cloud_Files_Hooks abstracts OS-native online-only placeholders (Windows Cloud
+// Files API / cldapi.dll) so the core sync engine stays OS-independent and
+// simulation-testable while supporting 0-byte placeholders and Explorer badges.
+Cloud_Files_Hooks :: struct {
+	ctx:                          rawptr,
+	active:                       bool,
+	is_dehydrated:                proc(ctx: rawptr, full_path: string) -> (dehydrated: bool, node_id: string, sha256: string),
+	is_pinned_offline:            proc(ctx: rawptr, full_path: string) -> bool,
+	create_or_update_placeholder: proc(ctx: rawptr, sync_dir, rel_path, node_id, version_id, sha256: string, size: i64, modified: string, read_only: bool) -> string,
+	mark_in_sync:                 proc(ctx: rawptr, full_path, node_id, version_id, sha256: string) -> string,
+}
+
 Engine_Config :: struct {
 	sync_dir:              string,
 	device_name:           string,
@@ -124,6 +138,7 @@ Engine_Config :: struct {
 	bulk_delete_threshold: int,    // default 500
 	allow_bulk_delete:     bool,   // user must explicitly approve bulk deletes
 	today_date:            string, // YYYY-MM-DD (used for deterministic conflict copy names)
+	cloud:                 Cloud_Files_Hooks,
 }
 
 DEFAULT_BULK_DELETE_THRESHOLD :: 500
@@ -220,6 +235,7 @@ destroy_plan :: proc(plan: ^Reconcile_Plan) {
 		delete(a.new_name)
 		delete(a.sha256)
 		delete(a.version_id)
+		delete(a.modified)
 		delete(a.app)
 		delete(a.role)
 		delete(a.shared_root_id)

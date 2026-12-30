@@ -8,6 +8,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "visidrive:api"
+import "visidrive:cloudfiles"
 import "visidrive:engine"
 
 // Embeddable, observable dual-trigger sync daemon shared by both the CLI
@@ -436,12 +437,23 @@ daemon_worker_proc :: proc(raw: rawptr) {
 		_ = os.make_directory_all(ddir)
 	}
 	client := client_from_creds(creds)
+	prefs := load_prefs()
+	cf_provider: ^cloudfiles.Cloud_Provider = nil
+	if prefs.online_only {
+		if p, ok := cloudfiles.provider_start(creds.sync_dir, creds.device_id, client); ok {
+			cf_provider = p
+			emit_log(d, fmt.tprintf("[cloudfiles] online-only placeholders active on %s", creds.sync_dir))
+		}
+	}
+	defer cloudfiles.provider_stop(cf_provider)
+
 	cfg := engine.Engine_Config{
 		sync_dir              = creds.sync_dir,
 		device_name           = creds.device_name,
 		drive_origin          = creds.drive_origin,
 		bulk_delete_threshold = engine.DEFAULT_BULK_DELETE_THRESHOLD,
 		allow_bulk_delete     = allow_default,
+		cloud                 = cloudfiles.provider_as_hooks(cf_provider),
 	}
 	eng, eerr := engine.init_engine(state_db_path(), cfg, api.as_transport(&client))
 	if eerr != "" {

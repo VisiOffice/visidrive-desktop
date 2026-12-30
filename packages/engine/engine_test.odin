@@ -3,6 +3,7 @@ package engine
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -340,4 +341,174 @@ test_windows_paths_and_readonly_replace :: proc(t: ^testing.T) {
 	set_file_read_only(full, true)
 	testing.expect_value(t, remove_local_entry(tmp_dir, "Shared with me", true), "")
 	testing.expect(t, !os.exists(full), "read-only tree should be removed cleanly")
+}
+
+@(test)
+test_online_only_placeholders_and_hydration_lifecycle :: proc(t: ^testing.T) {
+	tmp_dir, terr := os.make_directory_temp("", "visidrive-cf-test-*", context.temp_allocator)
+	testing.expect_value(t, terr, nil)
+	defer _ = os.remove_all(tmp_dir)
+
+	sync_dir := os_join(tmp_dir, "VisiDrive", context.temp_allocator)
+	db_path := os_join(tmp_dir, "state.db", context.temp_allocator)
+
+	Mock_CF :: struct {
+		placeholders: map[string]struct{node_id, version_id, sha256: string, dehydrated, pinned: bool},
+		downloads:    int,
+		in_sync_hits: int,
+		remote_body:  string,
+		remote_ver:   string,
+		remote_gone:  bool,
+		dirty:        bool,
+	}
+
+	m := Mock_CF{
+		placeholders = make(map[string]struct{node_id, version_id, sha256: string, dehydrated, pinned: bool}),
+		remote_body  = "remote-v1-content-large-file",
+		remote_ver   = "v1",
+	}
+	defer {
+		for k, v in m.placeholders {
+			delete(k)
+			delete(v.sha256)
+		}
+		delete(m.placeholders)
+	}
+
+	transport := Transport{
+		ctx = &m,
+		fetch_snapshot = proc(ctx: rawptr) -> Snapshot_Result {
+			mc := (^Mock_CF)(ctx)
+			mc.dirty = false
+			entries := make([dynamic]Remote_Entry, 0, 2, context.temp_allocator)
+			if !mc.remote_gone {
+				sum := sha256_bytes(transmute([]byte)mc.remote_body, context.temp_allocator)
+				append(&entries, Remote_Entry{
+					node_id    = "n-big",
+					parent_id  = "root",
+					path       = "Demo.mp4",
+					name       = "Demo.mp4",
+					version_id = mc.remote_ver,
+					sha256     = sum,
+					size       = i64(len(mc.remote_body)),
+				})
+			}
+			return Snapshot_Result{cursor = 1, root_id = "root", entries = entries}
+		},
+		fetch_changes = proc(ctx: rawptr, since: i64) -> Changes_Result {
+			mc := (^Mock_CF)(ctx)
+			if mc.dirty {
+				mc.dirty = false
+				return Changes_Result{cursor = since, reset = true}
+			}
+			return Changes_Result{cursor = since}
+		},
+		download_file = proc(ctx: rawptr, node_id, rel_path, version_id, dest_path: string) -> Download_Result {
+			mc := (^Mock_CF)(ctx)
+			mc.downloads += 1
+			_ = os.write_entire_file(dest_path, transmute([]byte)mc.remote_body)
+			return Download_Result{ok = true}
+		},
+	}
+
+	cloud_hooks := Cloud_Files_Hooks{
+		ctx    = &m,
+		active = true,
+		is_dehydrated = proc(ctx: rawptr, full_path: string) -> (bool, string, string) {
+			mc := (^Mock_CF)(ctx)
+			if st, ok := mc.placeholders[full_path]; ok && st.dehydrated {
+				return true, st.node_id, st.sha256
+			}
+			return false, "", ""
+		},
+		is_pinned_offline = proc(ctx: rawptr, full_path: string) -> bool {
+			mc := (^Mock_CF)(ctx)
+			if st, ok := mc.placeholders[full_path]; ok {
+				return st.pinned
+			}
+			return false
+		},
+		create_or_update_placeholder = proc(ctx: rawptr, sync_dir, rel_path, node_id, version_id, sha256: string, size: i64, modified: string, read_only: bool) -> string {
+			mc := (^Mock_CF)(ctx)
+			// Write 0-byte stub on disk to emulate NTFS dehydrated placeholder.
+			if err := write_file_atomic(sync_dir, rel_path, nil); err != "" {
+				return err
+			}
+			full := os_join(sync_dir, rel_path, context.temp_allocator)
+			if prev, exists := mc.placeholders[full]; exists {
+				delete(prev.sha256)
+				mc.placeholders[full] = {node_id = node_id, version_id = version_id, sha256 = strings.clone(sha256), dehydrated = true}
+			} else {
+				mc.placeholders[strings.clone(full)] = {node_id = node_id, version_id = version_id, sha256 = strings.clone(sha256), dehydrated = true}
+			}
+			return ""
+		},
+		mark_in_sync = proc(ctx: rawptr, full_path, node_id, version_id, sha256: string) -> string {
+			mc := (^Mock_CF)(ctx)
+			mc.in_sync_hits += 1
+			if st, ok := mc.placeholders[full_path]; ok {
+				delete(st.sha256)
+				st.dehydrated = false
+				st.sha256 = strings.clone(sha256)
+				mc.placeholders[full_path] = st
+			}
+			return ""
+		},
+	}
+
+	cfg := Engine_Config{sync_dir = sync_dir, device_name = "WinBox", cloud = cloud_hooks}
+	eng, eerr := init_engine(db_path, cfg, transport)
+	testing.expect_value(t, eerr, "")
+	defer destroy_engine(&eng)
+
+	// 1. Initial sync creates a 0-byte placeholder with ZERO network downloads!
+	st1, err1 := sync_once(&eng, 0)
+	testing.expect_value(t, err1, "")
+	testing.expect_value(t, st1.downloaded, 1)
+	testing.expect_value(t, m.downloads, 0)
+
+	// 2. Second sync scans disk without hydrating or falsely conflicting!
+	st2, err2 := sync_once(&eng, 0)
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, st2.uploaded, 0)
+	testing.expect_value(t, st2.downloaded, 0)
+	testing.expect_value(t, st2.conflicts_resolved, 0)
+	testing.expect_value(t, m.downloads, 0)
+
+	// 3. Remote updates while dehydrated -> updates placeholder in place, still 0 downloads!
+	m.remote_body = "remote-v2-updated-content"
+	m.remote_ver = "v2"
+	m.dirty = true
+	st3, err3 := sync_once(&eng, 0)
+	testing.expect_value(t, err3, "")
+	testing.expect_value(t, st3.downloaded, 1)
+	testing.expect_value(t, m.downloads, 0)
+
+	// 4. User hydrates/pins file locally; next remote update downloads real bytes & calls mark_in_sync!
+	full := os_join(sync_dir, "Demo.mp4", context.temp_allocator)
+	for k, v in m.placeholders {
+		if k == full {
+			nv := v
+			nv.dehydrated = false
+			nv.pinned = true
+			m.placeholders[k] = nv
+		}
+	}
+	_ = os.write_entire_file(full, transmute([]byte)m.remote_body)
+	m.remote_body = "remote-v3-hydrated-update"
+	m.remote_ver = "v3"
+	m.dirty = true
+	st4, err4 := sync_once(&eng, 0)
+	testing.expect_value(t, err4, "")
+	testing.expect_value(t, st4.downloaded, 1)
+	testing.expect_value(t, m.downloads, 1)
+	testing.expect(t, m.in_sync_hits >= 1, "hydrated update should mark file in-sync")
+
+	// 5. Remote delete removes file cleanly.
+	m.remote_gone = true
+	m.dirty = true
+	st5, err5 := sync_once(&eng, 0)
+	testing.expect_value(t, err5, "")
+	testing.expect_value(t, st5.deleted_local, 1)
+	testing.expect(t, !os.exists(full), "deleted remote file should be removed locally")
 }

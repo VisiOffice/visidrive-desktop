@@ -19,12 +19,22 @@ Credentials :: struct {
 App_Prefs :: struct {
 	close_to_tray:   bool `json:"close_to_tray"`,
 	start_minimized: bool `json:"start_minimized"`,
+	online_only:     bool `json:"online_only"`,
 }
 
 default_prefs :: proc() -> App_Prefs {
-	return {
-		close_to_tray   = true,
-		start_minimized = false,
+	when ODIN_OS == .Windows {
+		return {
+			close_to_tray   = true,
+			start_minimized = false,
+			online_only     = true,
+		}
+	} else {
+		return {
+			close_to_tray   = true,
+			start_minimized = false,
+			online_only     = false,
+		}
 	}
 }
 

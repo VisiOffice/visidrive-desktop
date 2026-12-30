@@ -140,6 +140,16 @@ register_context_menu_root :: proc(shell_root: string, applies_to: string, exe_n
 	reg_set_sz(link_key, "MUIVerb", "Copy VisiDrive link")
 	reg_set_sz(link_key, "Icon", icon_spec)
 	reg_set_sz(fmt.tprintf("%s\\command", link_key), "", fmt.tprintf("\"%s\" --copy-link \"%%1\"", exe_native))
+
+	pin_key := fmt.tprintf("%s\\shell\\04pin", base)
+	reg_set_sz(pin_key, "MUIVerb", "Always keep on this device")
+	reg_set_sz(pin_key, "Icon", icon_spec)
+	reg_set_sz(fmt.tprintf("%s\\command", pin_key), "", fmt.tprintf("\"%s\" --pin \"%%1\"", exe_native))
+
+	free_key := fmt.tprintf("%s\\shell\\05freespace", base)
+	reg_set_sz(free_key, "MUIVerb", "Free up space")
+	reg_set_sz(free_key, "Icon", icon_spec)
+	reg_set_sz(fmt.tprintf("%s\\command", free_key), "", fmt.tprintf("\"%s\" --free-space \"%%1\"", exe_native))
 }
 
 register_explorer_integration :: proc(sync_dir: string, exe_path: string, icon_path: string) {

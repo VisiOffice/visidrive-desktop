@@ -27,6 +27,7 @@ scan_local_disk :: proc(
 	prev_local: []Local_Entry,
 	settle_window_ns: i64 = 0,
 	allocator := context.allocator,
+	cloud: Cloud_Files_Hooks = {},
 ) -> (entries: [dynamic]Local_Entry, err_msg: string) {
 	entries = make([dynamic]Local_Entry, 0, 64, allocator)
 	prev_map := make(map[string]Local_Entry, len(prev_local) * 2 + 1, context.temp_allocator)
@@ -42,7 +43,7 @@ scan_local_disk :: proc(
 	}
 
 	now_ns := time.time_to_unix_nano(time.now())
-	err_msg = scan_dir_recursive(sync_dir, "", prev_map, settle_window_ns, now_ns, &entries, allocator)
+	err_msg = scan_dir_recursive(sync_dir, "", prev_map, settle_window_ns, now_ns, cloud, &entries, allocator)
 	return entries, err_msg
 }
 
@@ -53,6 +54,7 @@ scan_dir_recursive :: proc(
 	prev_map: map[string]Local_Entry,
 	settle_window_ns: i64,
 	now_ns: i64,
+	cloud: Cloud_Files_Hooks,
 	out: ^[dynamic]Local_Entry,
 	allocator: runtime.Allocator,
 ) -> string {
@@ -82,11 +84,40 @@ scan_dir_recursive :: proc(
 				inode     = ino,
 				stable    = true,
 			})
-			if sub_err := scan_dir_recursive(root_dir, rel_path, prev_map, settle_window_ns, now_ns, out, allocator); sub_err != "" {
+			if sub_err := scan_dir_recursive(root_dir, rel_path, prev_map, settle_window_ns, now_ns, cloud, out, allocator); sub_err != "" {
 				return sub_err
 			}
 		} else if fi.type == .Regular {
 			prev, had_prev := prev_map[rel_path]
+			full_file := os_join(root_dir, rel_path, context.temp_allocator)
+
+			// Critical Cloud Files invariant: NEVER open/read/hash a dehydrated
+			// online-only placeholder, or we would accidentally trigger hydration
+			// for every online-only file on disk.
+			if cloud.active && cloud.is_dehydrated != nil {
+				dehydrated, _, ph_sha := cloud.is_dehydrated(cloud.ctx, full_file)
+				if dehydrated {
+					sum := ""
+					if len(ph_sha) == 64 {
+						sum = strings.clone(ph_sha, allocator)
+					} else if had_prev && len(prev.sha256) == 64 {
+						sum = strings.clone(prev.sha256, allocator)
+					}
+					append(out, Local_Entry{
+						path       = rel_path,
+						name       = strings.clone(fi.name, allocator),
+						is_folder  = false,
+						size       = fi.size,
+						mtime_ns   = mtime_ns,
+						inode      = ino,
+						sha256     = sum,
+						stable     = true,
+						dehydrated = true,
+					})
+					continue
+				}
+			}
+
 			stable := true
 			if settle_window_ns > 0 {
 				if now_ns - mtime_ns < settle_window_ns {
@@ -98,10 +129,9 @@ scan_dir_recursive :: proc(
 			}
 
 			sum := ""
-			if had_prev && !prev.is_folder && prev.size == fi.size && prev.mtime_ns == mtime_ns && prev.inode == ino && len(prev.sha256) == 64 {
+			if had_prev && !prev.is_folder && !prev.dehydrated && prev.size == fi.size && prev.mtime_ns == mtime_ns && prev.inode == ino && len(prev.sha256) == 64 {
 				sum = strings.clone(prev.sha256, allocator)
 			} else if stable {
-				full_file := os_join(root_dir, rel_path, context.temp_allocator)
 				h, herr := sha256_file(full_file, allocator)
 				if herr != "" {
 					// File may have vanished mid-scan; skip cleanly and retry next pass.

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "visidrive:api"
+import "visidrive:cloudfiles"
 import "visidrive:engine"
 import rt "visidrive:runtime"
 
@@ -24,6 +25,8 @@ print_usage :: proc() {
 	fmt.println("  visidrive open <path>")
 	fmt.println("  visidrive link [--copy|-c] <path>")
 	fmt.println("  visidrive share <path>")
+	fmt.println("  visidrive pin <path>")
+	fmt.println("  visidrive free-space <path>")
 	fmt.println("  visidrive refresh-token")
 	fmt.println("  visidrive version")
 }
@@ -99,6 +102,9 @@ cmd_logout :: proc() -> int {
 		}
 	}
 	rt.delete_credentials()
+	if len(creds.sync_dir) > 0 {
+		cloudfiles.provider_unregister(creds.sync_dir)
+	}
 	rt.unregister_explorer_integration()
 	fmt.println("Signed out and removed local device token.")
 	return 0
@@ -362,6 +368,44 @@ cmd_share :: proc(args: []string) -> int {
 	return 0
 }
 
+cmd_pin :: proc(args: []string) -> int {
+	if len(args) < 1 || len(strings.trim_space(args[0])) == 0 {
+		fmt.eprintln("Usage: visidrive pin <path>")
+		return 2
+	}
+	creds, signed_in := rt.load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else rt.default_sync_dir()
+	_, full := rt.path_relative_to_sync_dir(args[0], sync_dir, context.temp_allocator)
+	if len(full) == 0 {
+		full = args[0]
+	}
+	if err := cloudfiles.pin_offline(full); err != "" {
+		fmt.eprintf("Pin failed: %s\n", err)
+		return 1
+	}
+	fmt.printf("Pinned for offline access: %s\n", full)
+	return 0
+}
+
+cmd_free_space :: proc(args: []string) -> int {
+	if len(args) < 1 || len(strings.trim_space(args[0])) == 0 {
+		fmt.eprintln("Usage: visidrive free-space <path>")
+		return 2
+	}
+	creds, signed_in := rt.load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else rt.default_sync_dir()
+	_, full := rt.path_relative_to_sync_dir(args[0], sync_dir, context.temp_allocator)
+	if len(full) == 0 {
+		full = args[0]
+	}
+	if err := cloudfiles.free_up_space(full); err != "" {
+		fmt.eprintf("Free up space failed: %s\n", err)
+		return 1
+	}
+	fmt.printf("Freed local space (online-only): %s\n", full)
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -407,6 +451,10 @@ main :: proc() {
 		code = cmd_link(rest)
 	case "share":
 		code = cmd_share(rest)
+	case "pin":
+		code = cmd_pin(rest)
+	case "free-space":
+		code = cmd_free_space(rest)
 	case "refresh-token":
 		code = cmd_refresh_token()
 	case "version", "--version", "-v":

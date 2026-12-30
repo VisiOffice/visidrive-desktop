@@ -13,6 +13,9 @@ echo "==> Testing packages/engine (including deterministic simulation)"
 echo "==> Testing packages/api"
 ./scripts/odin.sh test packages/api -collection:visidrive=packages
 
+echo "==> Testing packages/cloudfiles"
+./scripts/odin.sh test packages/cloudfiles -collection:visidrive=packages
+
 echo "==> Testing packages/runtime"
 ./scripts/odin.sh test packages/runtime -collection:visidrive=packages
 

@@ -590,9 +590,9 @@ trash_node :: proc(c: ^Client, node_id: string, expected_version_id: string, all
 	return engine.Write_Result{ok = true, node_id = strings.clone(node_id, allocator)}
 }
 
-// download_file_to_path fetches a presigned GET URL via /api/download-url and
-// streams the file directly to dest_path. Falls back to /api/file?confirm=1 if needed.
-download_file_to_path :: proc(c: ^Client, node_id, rel_path, version_id, dest_path: string) -> engine.Download_Result {
+// fetch_download_url obtains a presigned GET URL for node_id (supporting HTTP
+// Range requests for on-demand Cloud Files hydration).
+fetch_download_url :: proc(c: ^Client, node_id, rel_path, version_id: string, allocator := context.temp_allocator) -> (url: string, err_msg: string) {
 	headers := []string{auth_header(c)}
 	q: string
 	if len(node_id) > 0 {
@@ -603,20 +603,66 @@ download_file_to_path :: proc(c: ^Client, node_id, rel_path, version_id, dest_pa
 	if len(version_id) > 0 {
 		q = fmt.tprintf("%s&version=%s", q, url_encode_component(version_id, context.temp_allocator))
 	}
-
 	res := httpclient.get(api_url(c, q), headers, 20, context.temp_allocator)
-	if res.err == "" && res.status == 200 {
-		dl_info: Download_URL_JSON
-		if json.unmarshal(transmute([]byte)res.body, &dl_info, allocator = context.temp_allocator) == nil && len(dl_info.url) > 0 {
-			st, _, derr := httpclient.download_to_file(dl_info.url, dest_path, nil, 600, context.temp_allocator)
-			if derr == "" && (st == 200 || st == 206) {
-				return engine.Download_Result{ok = true}
-			}
-			return engine.Download_Result{err = fmt.tprintf("presigned download failed (%d): %s", st, derr)}
+	if res.err != "" {
+		return "", strings.clone(res.err, allocator)
+	}
+	if res.status != 200 {
+		return "", fmt.aprintf("download-url failed (%d): %s", res.status, strings.trim_space(res.body), allocator = allocator)
+	}
+	dl_info: Download_URL_JSON
+	if uerr := json.unmarshal(transmute([]byte)res.body, &dl_info, allocator = context.temp_allocator); uerr != nil || len(dl_info.url) == 0 {
+		return "", "invalid download-url response"
+	}
+	return strings.clone(dl_info.url, allocator), ""
+}
+
+// download_range_bytes fetches [start_offset, start_offset + length - 1] from a
+// presigned download URL via HTTP Range GET for Cloud Files chunk hydration.
+download_range_bytes :: proc(
+	presigned_url: string,
+	start_offset: i64,
+	length: i64,
+	allocator := context.temp_allocator,
+) -> (data: []byte, err_msg: string) {
+	if length <= 0 {
+		return nil, ""
+	}
+	end_offset := start_offset + length - 1
+	headers := []string{fmt.tprintf("Range: bytes=%d-%d", start_offset, end_offset)}
+	max_cap := max(int(length) + 4096, 64 * 1024)
+	res := httpclient.get(presigned_url, headers, 120, allocator, max_cap)
+	if res.err != "" {
+		return nil, strings.clone(res.err, allocator)
+	}
+	if res.status != 206 && res.status != 200 {
+		return nil, fmt.aprintf("range fetch failed (%d)", res.status, allocator = allocator)
+	}
+	raw := transmute([]byte)res.body
+	if res.status == 200 {
+		// Origin ignored Range and returned full body: slice the requested window.
+		if int(start_offset) >= len(raw) {
+			return nil, ""
 		}
+		hi := min(int(start_offset + length), len(raw))
+		return raw[int(start_offset):hi], ""
+	}
+	return raw, ""
+}
+
+// download_file_to_path fetches a presigned GET URL via /api/download-url and
+// streams the file directly to dest_path. Falls back to /api/file?confirm=1 if needed.
+download_file_to_path :: proc(c: ^Client, node_id, rel_path, version_id, dest_path: string) -> engine.Download_Result {
+	if dl_url, uerr := fetch_download_url(c, node_id, rel_path, version_id, context.temp_allocator); uerr == "" && len(dl_url) > 0 {
+		st, _, derr := httpclient.download_to_file(dl_url, dest_path, nil, 600, context.temp_allocator)
+		if derr == "" && (st == 200 || st == 206) {
+			return engine.Download_Result{ok = true}
+		}
+		return engine.Download_Result{err = fmt.tprintf("presigned download failed (%d): %s", st, derr)}
 	}
 
 	// Fallback: direct /api/file?confirm=1 stream.
+	headers := []string{auth_header(c)}
 	fb := fmt.tprintf("/api/file?key=%s&confirm=1", url_encode_component(rel_path, context.temp_allocator))
 	if len(version_id) > 0 {
 		fb = fmt.tprintf("%s&version=%s", fb, url_encode_component(version_id, context.temp_allocator))
