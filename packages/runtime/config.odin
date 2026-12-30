@@ -95,6 +95,10 @@ config_dir :: proc(allocator := context.temp_allocator) -> string {
 		}
 		return engine.os_join(default_home(), "AppData\\Roaming\\VisiDrive", allocator)
 	} else when ODIN_OS == .Darwin {
+		group_dir := engine.os_join(default_home(), "Library/Group Containers/group.app.visioffice.visidrive", context.temp_allocator)
+		if os.exists(group_dir) {
+			return strings.clone(group_dir, allocator)
+		}
 		return engine.os_join(default_home(), "Library/Application Support/VisiDrive", allocator)
 	} else {
 		xdg := get_env_str("XDG_CONFIG_HOME", context.temp_allocator)
@@ -115,6 +119,10 @@ data_dir :: proc(allocator := context.temp_allocator) -> string {
 		}
 		return engine.os_join(default_home(), "AppData\\Local\\VisiDrive", allocator)
 	} else when ODIN_OS == .Darwin {
+		group_dir := engine.os_join(default_home(), "Library/Group Containers/group.app.visioffice.visidrive", context.temp_allocator)
+		if os.exists(group_dir) {
+			return strings.clone(group_dir, allocator)
+		}
 		return engine.os_join(default_home(), "Library/Application Support/VisiDrive", allocator)
 	} else {
 		xdg := get_env_str("XDG_DATA_HOME", context.temp_allocator)

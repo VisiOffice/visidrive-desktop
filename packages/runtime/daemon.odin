@@ -417,6 +417,7 @@ remote_wait_worker :: proc(raw: rawptr) {
 		backoff_secs = 2
 		if resp.changed || resp.reset {
 			sync.atomic_store(&sig.remote_dirty, true)
+			signal_file_provider_working_set()
 		}
 	}
 }
