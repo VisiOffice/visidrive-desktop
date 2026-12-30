@@ -183,6 +183,20 @@ plan_reconcile :: proc(
 					is_folder = r.is_folder,
 					app       = strings.clone(r.app, allocator),
 				})
+			} else {
+				// Ensure the on-disk shortcut matches the canonical JSON payload
+				// (heals corrupted/modified or legacy shortcuts).
+				expected_body := shortcut_file_contents(cfg.drive_origin, r.node_id, r.app, context.temp_allocator)
+				expected_sum := sha256_bytes(transmute([]byte)expected_body, context.temp_allocator)
+				if l.sha256 != expected_sum {
+					append(&plan.actions, Sync_Action{
+						kind      = .Write_Shortcut,
+						node_id   = strings.clone(r.node_id, allocator),
+						parent_id = strings.clone(r.parent_id, allocator),
+						path      = strings.clone(r.path, allocator),
+						app       = strings.clone(r.app, allocator),
+					})
+				}
 			}
 			continue
 		}

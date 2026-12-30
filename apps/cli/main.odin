@@ -7,7 +7,7 @@ import "visidrive:api"
 import "visidrive:engine"
 import rt "visidrive:runtime"
 
-VERSION :: "0.2.0-dev"
+VERSION :: "0.1.2"
 
 print_usage :: proc() {
 	fmt.println("VisiDrive Desktop CLI (" + VERSION + ")")
@@ -21,6 +21,9 @@ print_usage :: proc() {
 	fmt.println("  visidrive pause")
 	fmt.println("  visidrive resume")
 	fmt.println("  visidrive conflicts")
+	fmt.println("  visidrive open <path>")
+	fmt.println("  visidrive link [--copy|-c] <path>")
+	fmt.println("  visidrive share <path>")
 	fmt.println("  visidrive refresh-token")
 	fmt.println("  visidrive version")
 }
@@ -253,6 +256,107 @@ cmd_refresh_token :: proc() -> int {
 	return 0
 }
 
+cmd_open :: proc(args: []string) -> int {
+	if len(args) < 1 || len(strings.trim_space(args[0])) == 0 {
+		fmt.eprintln("Usage: visidrive open <path>")
+		return 2
+	}
+	creds, signed_in := rt.load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else rt.default_sync_dir()
+	drive_origin := creds.drive_origin if signed_in && len(creds.drive_origin) > 0 else api.DEFAULT_DRIVE_ORIGIN
+
+	target, ok := rt.resolve_sync_target(args[0], sync_dir, rt.state_db_path(), context.temp_allocator)
+	if !ok {
+		fmt.eprintf("Could not find %q in VisiDrive sync state or shortcut metadata.\n", args[0])
+		return 1
+	}
+
+	url := ""
+	if signed_in && len(target.rel_path) > 0 && engine.is_remote_linked_app(target.app) {
+		client := rt.client_from_creds(creds)
+		if editor_url, err := api.open_linked_url(&client, target.rel_path, context.temp_allocator); err == "" && len(editor_url) > 0 {
+			url = editor_url
+		}
+	}
+	if len(url) == 0 && len(target.shortcut_url) > 0 {
+		url = target.shortcut_url
+	}
+	if len(url) == 0 && len(target.node_id) > 0 {
+		url = rt.drive_item_url(drive_origin, target.node_id, context.temp_allocator)
+	}
+	if len(url) == 0 {
+		fmt.eprintf("No Drive link available for %q.\n", args[0])
+		return 1
+	}
+	if !api.open_system_browser(url) {
+		fmt.println(url)
+	}
+	return 0
+}
+
+cmd_link :: proc(args: []string) -> int {
+	copy_flag := false
+	file_arg := ""
+	for a in args {
+		if a == "--copy" || a == "-c" {
+			copy_flag = true
+		} else if len(file_arg) == 0 {
+			file_arg = a
+		}
+	}
+	if len(file_arg) == 0 {
+		fmt.eprintln("Usage: visidrive link [--copy|-c] <path>")
+		return 2
+	}
+	creds, signed_in := rt.load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else rt.default_sync_dir()
+	drive_origin := creds.drive_origin if signed_in && len(creds.drive_origin) > 0 else api.DEFAULT_DRIVE_ORIGIN
+
+	target, ok := rt.resolve_sync_target(file_arg, sync_dir, rt.state_db_path(), context.temp_allocator)
+	if !ok {
+		fmt.eprintf("Could not find %q in VisiDrive sync state.\n", file_arg)
+		return 1
+	}
+	url := ""
+	if len(target.node_id) > 0 {
+		url = rt.drive_item_url(drive_origin, target.node_id, context.temp_allocator)
+	} else if len(target.shortcut_url) > 0 {
+		url = target.shortcut_url
+	}
+	if len(url) == 0 {
+		fmt.eprintf("No Drive link available for %q.\n", file_arg)
+		return 1
+	}
+	fmt.println(url)
+	if copy_flag {
+		if !rt.copy_to_clipboard(url) {
+			fmt.eprintln("Warning: could not copy to clipboard (install wl-copy or xclip).")
+		}
+	}
+	return 0
+}
+
+cmd_share :: proc(args: []string) -> int {
+	if len(args) < 1 || len(strings.trim_space(args[0])) == 0 {
+		fmt.eprintln("Usage: visidrive share <path>")
+		return 2
+	}
+	creds, signed_in := rt.load_credentials(context.temp_allocator)
+	sync_dir := creds.sync_dir if signed_in && len(creds.sync_dir) > 0 else rt.default_sync_dir()
+	drive_origin := creds.drive_origin if signed_in && len(creds.drive_origin) > 0 else api.DEFAULT_DRIVE_ORIGIN
+
+	target, ok := rt.resolve_sync_target(args[0], sync_dir, rt.state_db_path(), context.temp_allocator)
+	if !ok || len(target.rel_path) == 0 {
+		fmt.eprintf("Could not find %q inside %s.\n", args[0], sync_dir)
+		return 1
+	}
+	url := rt.drive_share_url(drive_origin, target.rel_path, target.is_folder, context.temp_allocator)
+	if !api.open_system_browser(url) {
+		fmt.println(url)
+	}
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -292,6 +396,12 @@ main :: proc() {
 		code = cmd_set_paused(false)
 	case "conflicts":
 		code = cmd_conflicts()
+	case "open":
+		code = cmd_open(rest)
+	case "link":
+		code = cmd_link(rest)
+	case "share":
+		code = cmd_share(rest)
 	case "refresh-token":
 		code = cmd_refresh_token()
 	case "version", "--version", "-v":

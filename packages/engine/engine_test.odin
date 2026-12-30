@@ -222,6 +222,7 @@ test_linked_cloud_files_write_shortcuts_not_downloads :: proc(t: ^testing.T) {
 
 	// Re-reconciling after shortcuts exist on disk and in agreed_tree produces 0 actions.
 	body := shortcut_file_contents(cfg.drive_origin, "n-sheet", "grid", context.temp_allocator)
+	testing.expect_value(t, body, "{\"url\":\"https://drive.visioffice.app/?item=n-sheet\",\"node_id\":\"n-sheet\",\"app\":\"grid\"}\n")
 	sum := sha256_bytes(transmute([]byte)body, context.temp_allocator)
 	agreed := []Agreed_Entry{
 		{node_id = "n-sheet", parent_id = "root", path = "VisiGrid/Budget.sheet", name = "Budget.sheet", sha256 = sum, size = i64(len(body)), app = "grid"},

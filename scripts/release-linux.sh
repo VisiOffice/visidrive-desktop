@@ -27,6 +27,8 @@ install -m 0755 packaging/linux/install-release.sh "${STAGE_DIR}/install.sh"
 printf '%s\n' "${VERSION}" > "${STAGE_DIR}/VERSION"
 
 install -m 0644 packaging/linux/visidrive.desktop "${STAGE_DIR}/packaging/linux/visidrive.desktop"
+install -m 0644 packaging/linux/visidrive-open.desktop "${STAGE_DIR}/packaging/linux/visidrive-open.desktop"
+install -m 0644 packaging/linux/visidrive-mime.xml "${STAGE_DIR}/packaging/linux/visidrive-mime.xml"
 install -m 0644 packaging/linux/visidrive.png "${STAGE_DIR}/packaging/linux/visidrive.png"
 install -m 0644 packaging/linux/visidrive-daemon.service "${STAGE_DIR}/packaging/linux/visidrive-daemon.service"
 install -m 0644 packaging/linux/visidrive-desktop.service "${STAGE_DIR}/packaging/linux/visidrive-desktop.service"

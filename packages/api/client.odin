@@ -623,3 +623,28 @@ download_file_to_path :: proc(c: ^Client, node_id, rel_path, version_id, dest_pa
 	}
 	return engine.Download_Result{ok = true}
 }
+
+// open_linked_url asks Drive's POST /api/open?key=<key> for a direct signed-in
+// editor URL (VisiGrid session-ticket /open, VisiWrite, or VisiDeck).
+open_linked_url :: proc(c: ^Client, rel_path: string, allocator := context.allocator) -> (target_url: string, err_msg: string) {
+	headers := []string{auth_header(c)}
+	suffix := fmt.tprintf("/api/open?key=%s", url_encode_component(rel_path, context.temp_allocator))
+	res := httpclient.post(api_url(c, suffix), "", headers, 20, context.temp_allocator)
+	if res.err != "" {
+		return "", strings.clone(res.err, allocator)
+	}
+	if res.status != 200 {
+		return "", fmt.aprintf("open failed (%d): %s", res.status, strings.trim_space(res.body), allocator = allocator)
+	}
+	Resp :: struct {
+		url: string `json:"url"`,
+	}
+	parsed: Resp
+	if uerr := json.unmarshal(transmute([]byte)res.body, &parsed, allocator = context.temp_allocator); uerr != nil {
+		return "", fmt.aprintf("invalid open JSON: %v", uerr, allocator = allocator)
+	}
+	if !strings.has_prefix(parsed.url, "https://") && !strings.has_prefix(parsed.url, "http://") {
+		return "", "server returned an invalid editor URL"
+	}
+	return strings.clone(parsed.url, allocator), ""
+}

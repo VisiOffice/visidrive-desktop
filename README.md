@@ -69,6 +69,9 @@ This builds optimized release binaries (`-o:speed`), installs them into `~/.loca
 ./build/visidrive status         # shows device, quota, cursor, tracked count
 ./build/visidrive sync           # runs one full two-way sync pass
 ./build/visidrive daemon         # continuous inotify + /api/sync/wait sync
+./build/visidrive open <path>    # open a .sheet/.vwrite or synced file in the browser
+./build/visidrive link -c <path> # print & copy the Drive link for a synced file
+./build/visidrive share <path>   # open Drive's Share dialog for a file or folder
 ```
 
 ## Desktop Flags

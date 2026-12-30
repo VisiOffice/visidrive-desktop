@@ -133,7 +133,13 @@ Item {
 
   function openFile(file) {
     if (!file || !file.path) return
-    Quickshell.execDetached(["uwsm-app", "--", "folio", String(file.path)])
+    var p = String(file.path)
+    var lower = p.toLowerCase()
+    if (lower.endsWith(".sheet") || lower.endsWith(".vwrite")) {
+      Quickshell.execDetached([cliPath, "open", p])
+      return
+    }
+    Quickshell.execDetached(["uwsm-app", "--", "folio", p])
   }
 
   function pause() {

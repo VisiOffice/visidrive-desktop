@@ -10,9 +10,10 @@ mkdir -p build
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
+MIME_DIR="${HOME}/.local/share/mime/packages"
 UNIT_DIR="${HOME}/.config/systemd/user"
 
-mkdir -p "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}" "${UNIT_DIR}"
+mkdir -p "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}" "${MIME_DIR}" "${UNIT_DIR}"
 
 install -m 0755 build/visidrive "${BIN_DIR}/visidrive"
 install -m 0755 build/visidrive-desktop "${BIN_DIR}/visidrive-desktop"
@@ -27,6 +28,12 @@ sed \
   -e "s|^Exec=.*|Exec=${BIN_DIR}/visidrive-desktop\nTryExec=${BIN_DIR}/visidrive-desktop|" \
   packaging/linux/visidrive.desktop > "${APP_DIR}/visidrive.desktop"
 chmod 0755 "${APP_DIR}/visidrive.desktop"
+
+sed \
+  -e "s|^Exec=.*|Exec=${BIN_DIR}/visidrive open %f\nTryExec=${BIN_DIR}/visidrive|" \
+  packaging/linux/visidrive-open.desktop > "${APP_DIR}/visidrive-open.desktop"
+chmod 0644 "${APP_DIR}/visidrive-open.desktop"
+install -m 0644 packaging/linux/visidrive-mime.xml "${MIME_DIR}/visidrive.xml"
 
 install -m 0644 packaging/linux/visidrive-daemon.service "${UNIT_DIR}/visidrive-daemon.service"
 install -m 0644 packaging/linux/visidrive-desktop.service "${UNIT_DIR}/visidrive-desktop.service"
@@ -52,8 +59,14 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache "${HOME}/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
+if command -v update-mime-database >/dev/null 2>&1; then
+  update-mime-database "${HOME}/.local/share/mime" >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${APP_DIR}" || true
+fi
+if command -v xdg-mime >/dev/null 2>&1; then
+  xdg-mime default visidrive-open.desktop application/x-visioffice-sheet application/x-visioffice-document >/dev/null 2>&1 || true
 fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload || true

@@ -2,6 +2,7 @@ package engine
 
 import "core:crypto/hash"
 import "core:encoding/hex"
+import "core:encoding/json"
 import "core:fmt"
 import "core:io"
 import "core:os"
@@ -70,14 +71,21 @@ shortcut_file_contents :: proc(drive_origin, node_id, app: string, allocator := 
 	if len(origin) == 0 {
 		origin = "https://drive.visioffice.app"
 	}
-	return fmt.aprintf(
-		"{\"url\":\"%s/?item=%s\",\"node_id\":\"%s\",\"app\":\"%s\"}\n",
-		origin,
-		node_id,
-		node_id,
-		app,
-		allocator = allocator,
-	)
+	Shortcut :: struct {
+		url:     string `json:"url"`,
+		node_id: string `json:"node_id"`,
+		app:     string `json:"app"`,
+	}
+	payload := Shortcut{
+		url     = fmt.tprintf("%s/?item=%s", origin, node_id),
+		node_id = node_id,
+		app     = app,
+	}
+	encoded, merr := json.marshal(payload, allocator = context.temp_allocator)
+	if merr != nil {
+		return fmt.aprintf("{{\"url\":\"%s/?item=%s\",\"node_id\":\"%s\",\"app\":\"%s\"}}\n", origin, node_id, node_id, app, allocator = allocator)
+	}
+	return fmt.aprintf("%s\n", string(encoded), allocator = allocator)
 }
 
 // normalize_rel_path strips leading/trailing slashes and normalizes separators.

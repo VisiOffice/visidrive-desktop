@@ -89,3 +89,58 @@ test_activity_ring_and_formatters :: proc(t: ^testing.T) {
 	summary := format_sync_summary(engine.Sync_Stats{uploaded = 2, downloaded = 1, conflicts_resolved = 1}, context.temp_allocator)
 	testing.expect_value(t, summary, "2 uploaded, 1 downloaded, 1 conflict")
 }
+
+@(test)
+test_shortcut_parsing_and_drive_urls :: proc(t: ^testing.T) {
+	tmp := fmt.tprintf("/tmp/visidrive-links-test-%d", os.get_pid())
+	_ = os.remove_all(tmp)
+	defer _ = os.remove_all(tmp)
+
+	sync_dir := engine.os_join(tmp, "VisiDrive", context.temp_allocator)
+	db_path := engine.os_join(tmp, "state.db", context.temp_allocator)
+
+	sheet_body := engine.shortcut_file_contents("https://drive.visioffice.app", "node-sheet-1", "grid", context.temp_allocator)
+	testing.expect_value(t, engine.write_file_atomic(sync_dir, "VisiGrid/Budget.sheet", transmute([]byte)sheet_body), "")
+
+	// Track a regular file and folder in state.db.
+	s, serr := engine.open_state_db(db_path)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, engine.upsert_agreed_entry(&s, engine.Agreed_Entry{
+		node_id   = "node-pdf-1",
+		parent_id = "root",
+		path      = "Reports/Q4 Report.pdf",
+		name      = "Q4 Report.pdf",
+		is_folder = false,
+	}), "")
+	testing.expect_value(t, engine.upsert_agreed_entry(&s, engine.Agreed_Entry{
+		node_id   = "node-dir-1",
+		parent_id = "root",
+		path      = "Reports",
+		name      = "Reports",
+		is_folder = true,
+	}), "")
+	engine.close_state_db(&s)
+
+	// Resolve shortcut file directly by full path (works even before DB lookup).
+	sheet_full := engine.os_join(sync_dir, "VisiGrid/Budget.sheet", context.temp_allocator)
+	t1, ok1 := resolve_sync_target(sheet_full, sync_dir, db_path, context.temp_allocator)
+	testing.expect(t, ok1)
+	testing.expect_value(t, t1.rel_path, "VisiGrid/Budget.sheet")
+	testing.expect_value(t, t1.node_id, "node-sheet-1")
+	testing.expect_value(t, t1.app, "grid")
+	testing.expect_value(t, t1.shortcut_url, "https://drive.visioffice.app/?item=node-sheet-1")
+
+	// Resolve regular file by Drive-relative path.
+	t2, ok2 := resolve_sync_target("Reports/Q4 Report.pdf", sync_dir, db_path, context.temp_allocator)
+	testing.expect(t, ok2)
+	testing.expect_value(t, t2.node_id, "node-pdf-1")
+	testing.expect_value(t, t2.is_folder, false)
+	testing.expect_value(t, drive_item_url("https://drive.visioffice.app/", t2.node_id, context.temp_allocator), "https://drive.visioffice.app/?item=node-pdf-1")
+	testing.expect_value(t, drive_share_url("https://drive.visioffice.app/", t2.rel_path, false, context.temp_allocator), "https://drive.visioffice.app/?share=Reports%2FQ4%20Report.pdf")
+
+	// Folder share URL appends trailing slash.
+	t3, ok3 := resolve_sync_target("Reports", sync_dir, db_path, context.temp_allocator)
+	testing.expect(t, ok3)
+	testing.expect_value(t, t3.is_folder, true)
+	testing.expect_value(t, drive_share_url("https://drive.visioffice.app", t3.rel_path, t3.is_folder, context.temp_allocator), "https://drive.visioffice.app/?share=Reports%2F")
+}

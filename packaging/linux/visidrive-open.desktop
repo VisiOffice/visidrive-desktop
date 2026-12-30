@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=VisiDrive Shortcut Opener
+Comment=Open VisiGrid spreadsheets and VisiWrite documents in the browser
+Exec=visidrive open %f
+Icon=visidrive
+Terminal=false
+NoDisplay=true
+MimeType=application/x-visioffice-sheet;application/x-visioffice-document;
