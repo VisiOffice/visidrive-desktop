@@ -8,7 +8,7 @@ import "visidrive:cloudfiles"
 import "visidrive:engine"
 import rt "visidrive:runtime"
 
-VERSION :: "0.2.0"
+VERSION :: "0.3.0"
 
 print_usage :: proc() {
 	fmt.println("VisiDrive Desktop CLI (" + VERSION + ")")
