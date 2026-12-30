@@ -81,16 +81,17 @@ final class VisiDriveItem: NSObject, NSFileProviderItem {
         return NSFileProviderItemVersion(contentVersion: cv, metadataVersion: mv)
     }
 
+    var contentPolicy: NSFileProviderContentPolicy {
+        return .downloadLazily
+    }
+
     var capabilities: NSFileProviderItemCapabilities {
         if dto.read_only {
-            if dto.is_folder {
-                return [.allowsReading]
-            }
-            return [.allowsReading, .allowsEvicting]
+            return [.allowsReading]
         }
         if dto.is_folder {
             return [.allowsReading, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting]
         }
-        return [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting, .allowsEvicting]
+        return [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
     }
 }

@@ -11,6 +11,7 @@ mkdir -p build
 echo "==> Building Odin File Provider C-ABI static library (libvisidrive_fp.a)"
 ./scripts/odin.sh build packages/fpbridge \
   -build-mode:static \
+  -no-entry-point \
   -collection:visidrive=packages \
   -o:speed \
   -out:build/libvisidrive_fp.a

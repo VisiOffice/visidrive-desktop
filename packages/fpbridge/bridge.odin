@@ -38,6 +38,8 @@ FP_Item :: struct {
 
 @(private = "file")
 g_fp_mu: sync.Mutex
+@(private = "file")
+g_fp_initialized: bool
 
 @(private = "file")
 cstr_to_str :: proc(p: cstring) -> string {
@@ -128,6 +130,17 @@ resolve_parent_path :: proc(entries: []engine.Remote_Entry, parent_id: string, r
 		return p.path, true
 	}
 	return "", false
+}
+
+@(export)
+vd_fp_init :: proc "c" () {
+	context = runtime.default_context()
+	sync.mutex_lock(&g_fp_mu)
+	defer sync.mutex_unlock(&g_fp_mu)
+	if !g_fp_initialized {
+		runtime._startup_runtime()
+		g_fp_initialized = true
+	}
 }
 
 @(export)

@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 
+// Initializes the Odin runtime once when hosted in a non-Odin binary (.appex).
+void vd_fp_init(void);
+
 // Frees any UTF-8 JSON string returned by vd_fp_* functions.
 void vd_fp_free_string(const char *ptr);
 
