@@ -3,7 +3,10 @@
 // to prove our Odin Cloud Files struct sizes, offsets, and enum values match
 // Microsoft's cfapi.h byte-for-byte.
 
+#define WIN32_NO_STATUS
 #include <windows.h>
+#undef WIN32_NO_STATUS
+#include <ntstatus.h>
 #include <cfapi.h>
 #include <stddef.h>
 
