@@ -23,28 +23,30 @@ Item {
     layer.samples: 4
     scale: root.artworkScale
 
-    // Left arm of the VisiDrive "V" mark
+    // Left skewed bar of the VisiOffice mark (skewX(-13deg), tan(13deg) ~= 0.231)
     ShapePath {
-      fillColor: "transparent"
-      strokeColor: root.color
-      strokeWidth: Math.max(1.8, root.height * 0.14)
-      capStyle: ShapePath.RoundCap
-      joinStyle: ShapePath.RoundJoin
-      startX: root.width * 0.17
-      startY: root.height * 0.16
-      PathLine { x: root.width * 0.50; y: root.height * 0.64 }
-      PathLine { x: root.width * 0.83; y: root.height * 0.16 }
+      fillColor: root.color
+      strokeColor: "transparent"
+      strokeWidth: 0
+      startX: root.width * 0.24
+      startY: root.height * 0.14
+      PathLine { x: root.width * 0.55; y: root.height * 0.14 }
+      PathLine { x: root.width * 0.41; y: root.height * 0.86 }
+      PathLine { x: root.width * 0.10; y: root.height * 0.86 }
+      PathLine { x: root.width * 0.24; y: root.height * 0.14 }
     }
 
-    // Drive base bar underneath the chevron
+    // Right skewed bar (lighter tone matching the VisiOffice two-bar mark)
     ShapePath {
-      fillColor: "transparent"
-      strokeColor: root.color
-      strokeWidth: Math.max(1.8, root.height * 0.13)
-      capStyle: ShapePath.RoundCap
-      startX: root.width * 0.22
-      startY: root.height * 0.84
-      PathLine { x: root.width * 0.78; y: root.height * 0.84 }
+      fillColor: Qt.alpha(root.color, 0.55)
+      strokeColor: "transparent"
+      strokeWidth: 0
+      startX: root.width * 0.61
+      startY: root.height * 0.14
+      PathLine { x: root.width * 0.92; y: root.height * 0.14 }
+      PathLine { x: root.width * 0.78; y: root.height * 0.86 }
+      PathLine { x: root.width * 0.47; y: root.height * 0.86 }
+      PathLine { x: root.width * 0.61; y: root.height * 0.14 }
     }
   }
 }
