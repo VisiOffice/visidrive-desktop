@@ -261,4 +261,8 @@ jobs:
           TAG="$GITHUB_REF_NAME"
           DMG_PATH="$(ls dist/macos/*.dmg | head -n 1)"
           CLI_PATH="$(ls dist/macos/visidrive-cli-*-macos-arm64.tar.gz | head -n 1)"
-          gh release upload "$TAG" "$DMG_PATH" "$CLI_PATH" --clobber
+          DMG_STABLE="dist/macos/visidrive-macos-arm64.dmg"
+          CLI_STABLE="dist/macos/visidrive-cli-macos-arm64.tar.gz"
+          cp -f "$DMG_PATH" "$DMG_STABLE"
+          cp -f "$CLI_PATH" "$CLI_STABLE"
+          gh release upload "$TAG" "$DMG_PATH" "$CLI_PATH" "$DMG_STABLE" "$CLI_STABLE" --clobber
