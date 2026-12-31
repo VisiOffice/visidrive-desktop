@@ -336,4 +336,8 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $setup = (Get-ChildItem dist/windows/*-windows-x64-setup.exe | Select-Object -First 1).FullName
           $zip = (Get-ChildItem dist/windows/*-windows-x64.zip | Select-Object -First 1).FullName
-          gh release upload $tag $setup $zip --clobber
+          $setupStable = Join-Path (Resolve-Path 'dist/windows').Path 'visidrive-windows-x64-setup.exe'
+          $zipStable = Join-Path (Resolve-Path 'dist/windows').Path 'visidrive-windows-x64.zip'
+          Copy-Item -Force $setup $setupStable
+          Copy-Item -Force $zip $zipStable
+          gh release upload $tag $setup $zip $setupStable $zipStable --clobber
